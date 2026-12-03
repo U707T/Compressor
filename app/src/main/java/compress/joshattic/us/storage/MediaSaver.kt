@@ -54,10 +54,16 @@ object MediaSaver {
             tree.findFile(tmpName)?.takeIf { it.isFile }?.delete()
             val tmp = tree.createFile("video/mp4", tmpName)
                 ?: return@withContext context.getString(R.string.error_gallery_entry)
-            val writeError = try {
-                context.contentResolver.openOutputStream(tmp.uri)?.use { out ->
-                    file.inputStream().use { input -> input.copyTo(out, COPY_BUFFER_BYTES) }
-                } ?: "No output stream"
+            val writeError: String? = try {
+                val out = context.contentResolver.openOutputStream(tmp.uri)
+                if (out == null) {
+                    "No output stream"
+                } else {
+                    out.use { o ->
+                        file.inputStream().use { input -> input.copyTo(o, COPY_BUFFER_BYTES) }
+                    }
+                    null
+                }
             } catch (e: Exception) {
                 e.message ?: e.javaClass.simpleName
             }
