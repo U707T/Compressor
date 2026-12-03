@@ -3,6 +3,12 @@
 All notable changes to this fork of Compressor are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.8.2] — 2026-12-03
+
+### Fixed
+
+- **SAF provider 不支持重命名时也不删旧成品**：1.8.1 的临时文件写入已保护“写入中失败”，但 provider 写完后如果 `renameTo()` 返回 false，仍会先删旧目标再报错，可能留下刚写好的 `.part` 且丢旧输出。现在先尝试 rename；不支持 rename 时改用带时间戳的新文件名保留完整产物，旧成品不动。
+
 ## [1.8.1] — 2026-12-03
 
 ### Fixed

@@ -72,12 +72,20 @@ object MediaSaver {
                 runCatching { tmp.delete() }
                 return@withContext writeError
             }
-            if (existing != null) runCatching { existing.delete() }
             if (!tmp.renameTo(targetName)) {
-                // 某些 provider 不支持 renameTo：退回「新名写一份 + 删临时」
-                runCatching { tmp.delete() }
-                return@withContext "Rename failed"
+                // 某些 provider 不支持 renameTo：不要先删旧成品。
+                // 退回同目录一个不冲突的新名字，至少两份都保留，用户可手动清理旧版本。
+                val fallbackName = targetName.substringBeforeLast('.', targetName) +
+                    "_" + System.currentTimeMillis() +
+                    if (targetName.contains('.')) ".${targetName.substringAfterLast('.')}" else ""
+                if (!tmp.renameTo(fallbackName)) {
+                    runCatching { tmp.delete() }
+                    return@withContext "Rename failed; existing output was preserved"
+                }
+                return@withContext null
             }
+            // 临时文件已经成功改成正式名，现在再删旧成品；失败只会留下两份，不丢用户数据。
+            if (existing != null) runCatching { existing.delete() }
             null
         } catch (e: Exception) {
             e.message ?: e.javaClass.simpleName
