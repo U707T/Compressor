@@ -72,6 +72,7 @@
     <string name="preset_name_title">%1$s Preset</string>
     <string name="target_size_ratio">Target size ratio: %1$d%%</string>
     <string name="error_video_track_unreadable">Could not read a video track in this file. It may be corrupted, still downloading, or use an unsupported container.</string>
+    <string name="error_busy_switch_video">A compression is running. It was cancelled; pick the new video again.</string>
     <string name="save_error_banner">Not saved yet: %1$s</string>
     <string name="error_prefix">Error: %1$s</string>
     <string name="select_video">Select a video to compress</string>

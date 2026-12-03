@@ -93,6 +93,8 @@ fun CompressorApp(viewModel: CompressorViewModel) {
     var forceShowResult by remember { mutableStateOf(false) }
     var currentSettingsDestination by remember { mutableStateOf<SettingsDestination?>(null) }
     var fileBrowserRequest by remember { mutableStateOf<FileBrowserRequest?>(null) }
+    // 下一次批量选择是「继续添加」还是「替换」：由 onAddMore 置位，选择器回调消费后复位。
+    var appendNextBatchPick by remember { mutableStateOf(false) }
     
     // Reset forceShowResult when we leave the result screen
     LaunchedEffect(state.compressedUri) {
@@ -176,7 +178,8 @@ fun CompressorApp(viewModel: CompressorViewModel) {
         ActivityResultContracts.PickMultipleVisualMedia(BatchLimits.MAX_ITEMS)
     ) { uris ->
         if (uris.isNotEmpty()) {
-            viewModel.prepareBatch(context, uris)
+            viewModel.prepareBatch(context, uris, append = appendNextBatchPick)
+            appendNextBatchPick = false
         }
     }
 
@@ -192,7 +195,8 @@ fun CompressorApp(viewModel: CompressorViewModel) {
             }
             result.data?.data?.let { uris.add(it) }
             if (uris.isNotEmpty()) {
-                viewModel.prepareBatch(context, uris)
+                viewModel.prepareBatch(context, uris, append = appendNextBatchPick)
+                appendNextBatchPick = false
             }
         }
     }
@@ -348,7 +352,12 @@ fun CompressorApp(viewModel: CompressorViewModel) {
                             fileBrowserRequest = null
                             if (files.isNotEmpty()) {
                                 if (request == FileBrowserRequest.BATCH) {
-                                    viewModel.prepareBatch(context, files.map { Uri.fromFile(it) })
+                                    viewModel.prepareBatch(
+                                        context,
+                                        files.map { Uri.fromFile(it) },
+                                        append = appendNextBatchPick,
+                                    )
+                                    appendNextBatchPick = false
                                 } else {
                                     viewModel.updateSelectedUri(context, Uri.fromFile(files.first()))
                                 }
@@ -371,6 +380,8 @@ fun CompressorApp(viewModel: CompressorViewModel) {
                         onRemoveItem = { viewModel.removeBatchItem(it) },
                         onAddMore = if (!state.batchActive && state.batchSummary == null) {
                             {
+                                // 「继续添加视频」= 追加，不能替换已有队列
+                                appendNextBatchPick = true
                                 if (state.videoPickerMode == VideoPickerMode.FILE_BROWSER) {
                                     fileBrowserRequest = FileBrowserRequest.BATCH
                                 } else {
@@ -525,6 +536,10 @@ fun CompressorApp(viewModel: CompressorViewModel) {
                                     0 -> EmptyScreen(
                                         totalSaved = state.formattedTotalSaved,
                                         showStorageSaved = state.showStorageSaved,
+                                        // 读不到视频轨 / 导出中被新选择打断：必须让用户看到原因，
+                                        // 否则"点了没反应"。
+                                        error = state.error,
+                                        onDismissError = { viewModel.clearError() },
                                         onPickBatch = {
                                             if (state.videoPickerMode == VideoPickerMode.FILE_BROWSER) {
                                                 fileBrowserRequest = FileBrowserRequest.BATCH

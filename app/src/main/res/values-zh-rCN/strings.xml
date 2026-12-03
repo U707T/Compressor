@@ -67,6 +67,7 @@
     <string name="preset_name_title">%1$s 预设</string>
     <string name="target_size_ratio">目标大小比例：%1$d%%</string>
     <string name="error_video_track_unreadable">无法读取该文件中的视频轨道。文件可能已损坏、尚未下载完成，或使用了不支持的封装。</string>
+    <string name="error_busy_switch_video">压缩进行中，已取消当前任务；请重新选择新视频。</string>
     <string name="save_error_banner">尚未保存：%1$s</string>
     <string name="error_prefix">错误：%1$s</string>
     <string name="select_video">选择要压缩的视频</string>

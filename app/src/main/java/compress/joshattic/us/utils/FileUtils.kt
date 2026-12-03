@@ -59,6 +59,22 @@ fun hasVideoPermission(context: Context): Boolean {
 }
 
 /**
+ * 能否删除当前选中的原视频。
+ *
+ * 旧判定只看 [hasVideoPermission]：默认的 file browser 选择器返回的是 `file://`
+ * （只要「所有文件访问」就能直接 File.delete），却在没有 READ_MEDIA_VIDEO 时把
+ * 「删除原视频」按钮整个隐藏 —— Android ≤12 更是永远不显示。这里按「实际能不能删」
+ * 判断：file:// 看全盘访问，content:// 看媒体权限。
+ */
+fun canDeleteSelectedVideo(context: Context, uri: android.net.Uri?): Boolean {
+    if (uri == null) return false
+    return when (uri.scheme) {
+        "file" -> StorageAccess.hasFullAccess(context)
+        else -> hasVideoPermission(context)
+    }
+}
+
+/**
  * Resolves the underlying MediaStore item (Uri and original DISPLAY_NAME) for a given Uri.
  * This works for direct MediaStore URIs (from share sheet / ACTION_SEND) and also resolves
  * Photo Picker URIs (PickVisualMedia) by querying MediaStore with the video's size.

@@ -288,6 +288,21 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         }
 
     fun updateSelectedUri(context: Context, uri: Uri) {
+        // 导出/批量进行中又收到新的选择（分享进来、从文件管理器"打开方式"打开另一条）：
+        // 直接 loadSelection 会把 selectedUri/originalName 换成新视频，而旧 Transformer
+        // 仍在编码 → 成品按"当前状态"命名保存、结果页「删除原视频」删的是新视频。
+        // 这里先取消并拒绝，宁可让用户重选，也不能错配/删错。
+        val state = _uiState.value
+        if (state.isCompressing || state.batchActive) {
+            viewModelScope.launch(Dispatchers.IO) {
+                cancelCompression()
+                cancelBatch()
+                _uiState.update {
+                    it.copy(error = getApplication<Application>().getString(R.string.error_busy_switch_video))
+                }
+            }
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) { loadSelection(context, uri) }
     }
 
@@ -295,7 +310,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
      * Probes [uri] and resets the single-item configuration state. Suspending so
      * the batch engine can load items one after another without racing itself.
      */
-    private suspend fun loadSelection(context: Context, uri: Uri) {
+    private suspend fun loadSelection(context: Context, uri: Uri): Boolean =
         withContext(Dispatchers.IO) {
             var size = 0L
             var width = 0
@@ -314,7 +329,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     _uiState.update {
                         it.copy(error = getApplication<Application>().getString(R.string.error_video_track_unreadable))
                     }
-                    return@withContext
+                    return@withContext false
                 }
                 audioBitrate = probe.audioBitrate
                 videoMime = probe.video?.mimeType
@@ -449,9 +464,9 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             if (defaultPreset != QualityPreset.CUSTOM) {
                 applyPreset(defaultPreset)
             }
+            true
         }
-    }
-    
+
     fun markAsShared() {
         _uiState.update { it.copy(hasShared = true) }
     }
@@ -1325,6 +1340,11 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     fun clearDeleteOriginalError() {
         _uiState.update { it.copy(deleteOriginalError = null) }
     }
+
+    /** 清掉空页上的错误提示（读不到视频轨 / 导出中被新选择打断）。 */
+    fun clearError() {
+        _uiState.update { it.copy(error = null) }
+    }
     
     fun cancelCompression() {
         activeTransformer?.cancel()
@@ -1428,13 +1448,19 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     // ------------------------------------------------------------ batch engine
 
     /** Builds the queue from a multi-select picker result (no compression yet). */
-    fun prepareBatch(context: Context, uris: List<Uri>) {
+    /**
+     * 准备批量队列。
+     *
+     * [append] = true 时把新选择追加到已有队列（「继续添加视频」按钮的语义），
+     * 默认 false 是替换（新的一次分享/多选）。
+     */
+    fun prepareBatch(context: Context, uris: List<Uri>, append: Boolean = false) {
         if (uris.isEmpty()) return
         // A share intent can arrive while a single export is still running; the
         // encoder must not be shared between the two pipelines.
         if (_uiState.value.isCompressing) cancelCompression()
         viewModelScope.launch(Dispatchers.IO) {
-            val items = uris.distinct()
+            val picked = uris.distinct()
                 .take(BatchLimits.MAX_ITEMS)
                 .map { uri ->
                     BatchItem(
@@ -1443,6 +1469,14 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         originalSize = queryFileSize(context, uri)
                     )
                 }
+            val items = if (append) {
+                // 追加：保留原队列顺序，按 uri 去重，总条数受上限约束
+                (_uiState.value.batchItems + picked)
+                    .distinctBy { it.uri }
+                    .take(BatchLimits.MAX_ITEMS)
+            } else {
+                picked
+            }
             _uiState.update {
                 it.copy(
                     batchItems = items,
@@ -1536,7 +1570,17 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             )
 
             try {
-                loadSelection(context, item.uri)
+                // loadSelection 失败（读不到视频轨）时必须把这条标 FAILED 并 continue：
+                // 旧实现不看返回值继续 startCompression，而 startCompression 用的是
+                // 上一条的 selectedUri → 用上一条视频再压一遍、这条标 DONE、相册多一份重复成品。
+                if (!loadSelection(context, item.uri)) {
+                    val message = _uiState.value.error
+                        ?: context.getString(R.string.error_video_track_unreadable)
+                    updateBatchItem(index) {
+                        it.copy(status = BatchItemStatus.FAILED, error = message)
+                    }
+                    continue
+                }
                 val loaded = _uiState.value
                 updateBatchItem(index) {
                     it.copy(
@@ -1741,6 +1785,9 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     override fun onCleared() {
+        // 任务被划掉时 viewModelScope 只会停进度轮询；Transformer 仍在编码并写 cacheDir，
+        // 既无通知也无 UI，还会与新会话抢编码器。这里显式取消。
+        runCatching { activeTransformer?.cancel() }
         releaseBatchWakeLock()
         CompressionForegroundService.stop(getApplication())
         super.onCleared()

@@ -34,9 +34,28 @@ fun EmptyScreen(
     totalSaved: String,
     showStorageSaved: Boolean = true,
     onPick: () -> Unit,
-    onPickBatch: (() -> Unit)? = null
+    onPickBatch: (() -> Unit)? = null,
+    /**
+     * 选中的文件读不出视频轨（或导出进行中又收到新选择）时的错误。
+     *
+     * 以前错误只写进 uiState：`selectedUri` 仍为 null → 一直停在空页，
+     * 用户点完"什么都没发生"。这里把它显示出来。
+     */
+    error: String? = null,
+    onDismissError: (() -> Unit)? = null,
 ) {
     val haptics = LocalHapticFeedback.current
+    if (error != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { onDismissError?.invoke() },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { onDismissError?.invoke() },
+                ) { Text(stringResource(android.R.string.ok)) }
+            },
+            text = { Text(error) },
+        )
+    }
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center

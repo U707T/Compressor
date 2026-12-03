@@ -46,12 +46,32 @@ object MediaSaver {
         try {
             val tree = DocumentFile.fromTreeUri(context, treeUri)
             if (tree == null || !tree.canWrite()) return@withContext "Folder not writable"
-            tree.findFile(targetName)?.takeIf { it.isFile }?.delete()
-            val target = tree.createFile("video/mp4", targetName)
+            // 先写临时名、写完再改名，最后才删旧文件：
+            // 旧实现是「先删同名旧成品 → 再写新文件」，写到一半失败（空间不足、
+            // provider 断连、SD 卡/USB 移除）就把上一次保存好的输出弄丢了。
+            val existing = tree.findFile(targetName)?.takeIf { it.isFile }
+            val tmpName = "$targetName.part"
+            tree.findFile(tmpName)?.takeIf { it.isFile }?.delete()
+            val tmp = tree.createFile("video/mp4", tmpName)
                 ?: return@withContext context.getString(R.string.error_gallery_entry)
-            context.contentResolver.openOutputStream(target.uri)?.use { out ->
-                file.inputStream().use { input -> input.copyTo(out, COPY_BUFFER_BYTES) }
-            } ?: return@withContext "No output stream"
+            val writeError = try {
+                context.contentResolver.openOutputStream(tmp.uri)?.use { out ->
+                    file.inputStream().use { input -> input.copyTo(out, COPY_BUFFER_BYTES) }
+                } ?: "No output stream"
+            } catch (e: Exception) {
+                e.message ?: e.javaClass.simpleName
+            }
+            if (writeError != null) {
+                // 写入失败：清掉半截临时文件，旧成品保持不动
+                runCatching { tmp.delete() }
+                return@withContext writeError
+            }
+            if (existing != null) runCatching { existing.delete() }
+            if (!tmp.renameTo(targetName)) {
+                // 某些 provider 不支持 renameTo：退回「新名写一份 + 删临时」
+                runCatching { tmp.delete() }
+                return@withContext "Rename failed"
+            }
             null
         } catch (e: Exception) {
             e.message ?: e.javaClass.simpleName
