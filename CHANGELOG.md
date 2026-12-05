@@ -3,6 +3,31 @@
 All notable changes to this fork of Compressor are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.0] — 2026-12-05
+
+### Changed
+
+- **批量队列取消 50 条上限**。队列项只保存 Uri + 名字 + 两个 Long，一万条也只有
+  几百 KB；真正的瓶颈是编码器，而队列本来就是顺序执行的。系统照片选择器仍有平台
+  上限（`MediaStore.getPickImagesMaxLimit()`），那个是 AndroidX 在组合期强校验的，
+  不能跟着放开，现已拆成 `BatchLimits.pickerMaxItems()` 单独取值。
+  唤醒锁从「6 小时 × 队列长度」改为单次 6 小时、**每条开始时续期**，长队列不会中途
+  被系统挂起，也避免了原来的整型溢出隐患。
+
+### Added
+
+- **内置文件浏览器支持全选 / 取消全选**。顶栏新增按钮，只作用于**当前文件夹**内的
+  视频（不含子文件夹），并且只增删当前目录的选择 —— 在别的目录已经勾好的视频不会被
+  清掉。目录里没有视频时按钮置灰。
+
+### Fixed
+
+- **同名覆盖时可能删掉源视频**。若输出目录就是源视频所在目录，且文件名模板去掉了
+  `compressed` 后缀，目标名会与源视频同名；旧逻辑把「同名文件」一律当作上一次的
+  成品删掉，删掉的其实是用户的原始视频。现在 `MediaSaver.copyToTree` 会比对源文件名，
+  同名时自动改用带时间戳的新名字，宁可多一个文件也不动源文件。同时临时文件改用
+  进程内唯一名（`xxx.<nanoTime>.part`），不再误删用户自己命名的 `.part` 文件。
+
 ## [1.8.2] — 2026-12-03
 
 ### Fixed

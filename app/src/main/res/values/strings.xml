@@ -344,7 +344,7 @@
     <string name="batch_result_cancelled">Batch cancelled</string>
     <string name="batch_result_none">No videos were compressed</string>
     <string name="batch_error_unknown">Unknown error</string>
-    <string name="batch_max_items">Up to %1$d videos per batch</string>
+    <string name="batch_max_items">No limit on queue size — videos are compressed one at a time</string>
     <string name="batch_item_saved">%1$s → %2$s</string>
     <string name="batch_keep_open">Keep Compressor open while the batch runs</string>
     <string name="batch_saved_to_gallery">Saved to Movies/Compressor</string>
@@ -370,6 +370,8 @@
     <string name="file_browser_up">Up one level</string>
     <string name="file_browser_root">Internal storage</string>
     <string name="file_browser_refresh">Toggle hidden files</string>
+    <string name="file_browser_select_all">Select all videos in this folder</string>
+    <string name="file_browser_deselect_all">Clear selection</string>
 
     <!-- Performance -->
     <string name="performance_title">Performance</string>

@@ -70,8 +70,21 @@ class BatchModelsTest {
     }
 
     @Test
-    fun batchLimitsStayInSyncWithThePickerCeiling() {
-        assertTrue(BatchLimits.MAX_ITEMS in 1..100)
+    fun wakeLockTimeoutStaysSaneAfterTheQueueLimitWasRemoved() {
+        // 队列不限条数后，唤醒锁时长不能再由「条数 × 单条超时」推导（会溢出成负数），
+        // 必须是固定正数，且不短于单条超时。
+        assertTrue(BatchLimits.WAKE_LOCK_TIMEOUT_MS > 0)
         assertTrue(BatchLimits.WAKE_LOCK_TIMEOUT_MS >= BatchLimits.ITEM_TIMEOUT_MS)
+    }
+
+    @Test
+    fun pickerCeilingIsPositiveAndNotTiedToTheQueueLimit() {
+        // 系统照片选择器的上限由平台决定，必须始终 ≥ 2，否则 AndroidX 的
+        // require(maxItems > 1) 会在组合期抛异常。
+        assertTrue(BatchLimits.pickerMaxItems() >= 2)
+        // 平台返回 0 / 1（异常值）时也要被收敛到 2。
+        assertEquals(2, BatchLimits.platformPickerMaxItems(0))
+        assertEquals(2, BatchLimits.platformPickerMaxItems(1))
+        assertEquals(150, BatchLimits.platformPickerMaxItems(150))
     }
 }

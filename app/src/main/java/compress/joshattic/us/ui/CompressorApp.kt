@@ -174,8 +174,11 @@ fun CompressorApp(viewModel: CompressorViewModel) {
         }
     }
 
+    // 系统照片选择器的条数上限由平台决定（AndroidX 会在组合期校验），
+    // 队列本身不再限条数，两者不能混用同一个常量。
+    val pickerMaxItems = remember { BatchLimits.pickerMaxItems() }
     val pickMultipleMedia = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(BatchLimits.MAX_ITEMS)
+        ActivityResultContracts.PickMultipleVisualMedia(pickerMaxItems)
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.prepareBatch(context, uris, append = appendNextBatchPick)

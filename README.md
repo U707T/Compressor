@@ -11,7 +11,7 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 ![Android](https://img.shields.io/badge/Android-3DDC84.svg?style=for-the-badge&logo=android&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg?style=for-the-badge)
 
-**当前版本：1.8.0**（`versionCode 33`）· `minSdk 24` · `targetSdk 37` · Media3 1.11.1
+**当前版本：1.9.0**（`versionCode 36`）· `minSdk 24` · `targetSdk 37` · Media3 1.11.1
 
 [下载 APK](https://github.com/U707T/Compressor/releases) · [更新日志](CHANGELOG.md) · [审计报告](docs/AUDIT-1.8.0.md)
 
@@ -22,11 +22,11 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 
 ## 和上游的差异
 
-| 能力 | 上游 1.7.0 | 本 fork 1.8.0 |
+| 能力 | 上游 1.7.0 | 本 fork 1.9.0 |
 |---|---|---|
-| 批量压缩 | ❌ | ✅ 最多 50 条队列、单条进度/错误、汇总页、取消与超时看门狗 |
+| 批量压缩 | ❌ | ✅ **队列不限条数**、单条进度/错误、汇总页、取消与超时看门狗 |
 | 后台压缩 | 仅前台运行 | ✅ `dataSync` 前台服务 + 进度通知 + 批量时 wake lock（澎湃 OS 后台冻结对策） |
-| 文件选择 | 系统照片选择器 / SAF | ✅ 内置文件浏览器（全盘权限，绕开澎湃「安全访问」）+ 照片选择器 + 第三方应用选择器 |
+| 文件选择 | 系统照片选择器 / SAF | ✅ 内置文件浏览器（全盘权限 + 全选，绕开澎湃「安全访问」）+ 照片选择器 + 第三方应用选择器 |
 | 硬件性能适配 | ❌ | ✅ SoC/GPU/核心/内存识别、三档性能模式、MediaTek 编码器策略、Media3 CodecDbLite |
 | HDR → SDR | 仅 Pixel 10 | ✅ 所有设备在 H.264 目标下走 GPU tone map |
 | 可变帧率（VFR）视频 | 崩溃（`Unexpected runtime error`） | ✅ Media3 1.11.1 + 帧率归一化 + 兼容模式重试 |
@@ -51,10 +51,11 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 
 **批量**
 
-- 从内置浏览器多选、照片选择器多选、第三方应用多选，或直接多选分享到 Compressor
-- 顺序执行（一次只开一路硬件编码器，避免联发科第二路 4K 会话失败）
+- 从内置浏览器多选（支持**全选当前文件夹**）、照片选择器多选、第三方应用多选，或直接多选分享到 Compressor
+- **队列不限条数**，顺序执行（一次只开一路硬件编码器，避免联发科第二路 4K 会话失败）
 - 每条独立状态、失败不中断队列、保存失败保留临时文件
 - 结束给出总节省与失败清单
+- 同名覆盖时**先写 `.part` 再改名**，且绝不覆盖源视频本身（同名自动加时间戳）
 
 **性能**
 
@@ -175,6 +176,7 @@ app/src/main/java/compress/joshattic/us/
 ## 已知限制
 
 - 批量是**顺序**执行，不做多路并发编码（硬件编码器实例有限，联发科尤甚）。
+- 队列本身不限条数，但**系统照片选择器**仍有平台上限（`MediaStore.getPickImagesMaxLimit()`，通常 100 左右）；要一次加更多请用内置文件浏览器（可全选整个文件夹）。
 - 单条导出 6 小时看门狗；前台服务在 Android 15+ 有 6 小时上限，超时会停止前台状态（导出继续，但可能被系统回收）。
 - `Android/data`、`Android/obb` 即使有全盘权限也无法列出（Android 11+ 限制）。
 - 未在 Android 17 真机验证；`targetSdk 37` 跟随上游。
@@ -186,7 +188,7 @@ app/src/main/java/compress/joshattic/us/
 ./gradlew testDebugUnitTest
 ```
 
-70 个单元测试：UI 状态与目标大小换算、文件名模板、音频处理器、硬件识别、性能调优、批量模型。批量引擎与导出管线目前依赖真机验证（见审计报告）。
+71 个单元测试：UI 状态与目标大小换算、文件名模板、音频处理器、硬件识别、性能调优、批量模型。批量引擎与导出管线目前依赖真机验证（见审计报告）。
 
 ---
 

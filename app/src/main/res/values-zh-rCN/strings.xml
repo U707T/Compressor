@@ -318,7 +318,7 @@
     <string name="batch_result_cancelled">批量已取消</string>
     <string name="batch_result_none">没有视频被压缩</string>
     <string name="batch_error_unknown">未知错误</string>
-    <string name="batch_max_items">每批最多 %1$d 个视频</string>
+    <string name="batch_max_items">队列不限条数，按顺序逐个压缩</string>
     <string name="batch_item_saved">%1$s → %2$s</string>
     <string name="batch_keep_open">批量压缩期间请保持 Compressor 在前台</string>
     <string name="batch_saved_to_gallery">已保存到 Movies/Compressor</string>
@@ -344,6 +344,8 @@
     <string name="file_browser_up">上一级</string>
     <string name="file_browser_root">内部存储</string>
     <string name="file_browser_refresh">显示/隐藏隐藏文件</string>
+    <string name="file_browser_select_all">全选本文件夹内的视频</string>
+    <string name="file_browser_deselect_all">取消全选</string>
 
     <!-- 性能 -->
     <string name="performance_title">性能</string>

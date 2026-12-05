@@ -1,6 +1,8 @@
 package compress.joshattic.us.model
 
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import compress.joshattic.us.utils.formatFileSize
 
 /** Lifecycle of a single video inside a batch. */
@@ -60,14 +62,49 @@ data class BatchSummary(
     val allSucceeded: Boolean get() = failed == 0 && succeeded > 0
 }
 
-/** Hard limits for a batch, kept in one place so UI and engine agree. */
+/**
+ * Hard limits for a batch, kept in one place so UI and engine agree.
+ *
+ * 队列**不限条数**（1.9.0 起，历史上是 50）。去掉上限是安全的：一条队列项只保存
+ * 「Uri + 显示名 + 两个 Long」，一万条也只有几百 KB；真正的资源瓶颈是编码器，
+ * 而队列本来就是**顺序**执行的（一次只开一路）。
+ *
+ * 但各选择器自己的上限**不能**跟着放开 —— 那是平台强制的，见 [pickerMaxItems]。
+ */
 object BatchLimits {
-    /** Photo picker / document picker ceiling. */
-    const val MAX_ITEMS = 50
-
     /** Safety timeout per item (6 hours) — a hung codec must not block the queue. */
     const val ITEM_TIMEOUT_MS = 6 * 60 * 60 * 1000L
 
-    /** Wake lock ceiling, mirrors the item timeout so it can never leak for long. */
-    const val WAKE_LOCK_TIMEOUT_MS = ITEM_TIMEOUT_MS * MAX_ITEMS
+    /**
+     * 一次唤醒锁的持有时长。队列不限条数后不能再用
+     * 「单条超时 × 队列条数」去算（会整型溢出成负数）。
+     * 改为固定 6 小时，并在**每条开始时续期**，见 `runBatch`。
+     */
+    const val WAKE_LOCK_TIMEOUT_MS = 6 * 60 * 60 * 1000L
+
+    /**
+     * 系统照片选择器（`PickMultipleVisualMedia`）能接受的最大条数。
+     *
+     * AndroidX 在构造函数里 `require(maxItems <= MediaStore.getPickImagesMaxLimit())`，
+     * 传大了会在**组合期**直接抛 `IllegalArgumentException` 崩掉界面，
+     * 所以这里必须取平台真实上限，不能跟着队列一起设成无限。
+     *
+     * Android 13 以下没有系统照片选择器，走的是 `ACTION_GET_CONTENT` 兼容路径，
+     * AndroidX 不做上限校验，给一个保守值即可。
+     */
+    fun pickerMaxItems(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            platformPickerMaxItems(MediaStore.getPickImagesMaxLimit())
+        } else {
+            LEGACY_PICKER_MAX_ITEMS
+        }
+
+    /** Android 13 以下（无系统照片选择器）使用的保守上限。 */
+    const val LEGACY_PICKER_MAX_ITEMS = 100
+
+    /**
+     * 纯函数，便于单测：把平台上限收敛到「至少 2」。
+     * 低于 2 会让 AndroidX 的 `require(maxItems > 1)` 抛异常。
+     */
+    fun platformPickerMaxItems(platformLimit: Int): Int = platformLimit.coerceAtLeast(2)
 }

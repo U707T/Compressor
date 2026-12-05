@@ -1461,7 +1461,6 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         if (_uiState.value.isCompressing) cancelCompression()
         viewModelScope.launch(Dispatchers.IO) {
             val picked = uris.distinct()
-                .take(BatchLimits.MAX_ITEMS)
                 .map { uri ->
                     BatchItem(
                         uri = uri,
@@ -1470,10 +1469,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 }
             val items = if (append) {
-                // 追加：保留原队列顺序，按 uri 去重，总条数受上限约束
-                (_uiState.value.batchItems + picked)
-                    .distinctBy { it.uri }
-                    .take(BatchLimits.MAX_ITEMS)
+                // 追加：保留原队列顺序，按 uri 去重。队列不限条数，这里不截断。
+                (_uiState.value.batchItems + picked).distinctBy { it.uri }
             } else {
                 picked
             }
@@ -1559,6 +1556,11 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             if (item.status == BatchItemStatus.DONE || item.status == BatchItemStatus.CANCELLED) continue
 
             _uiState.update { it.copy(batchIndex = index) }
+            // 队列不设条数上限后，单次唤醒锁的时长（6 小时）可能在队列跑完前到期。
+            // 每条开始时续期一次：release + acquire 很便宜，且能保证长队列期间
+            // CPU 不会被系统挂起。acquireBatchWakeLock 内部先 release 再 acquire，
+            // 所以重复调用不会叠加持有。
+            acquireBatchWakeLock(tuning)
             updateBatchItem(index) {
                 it.copy(status = BatchItemStatus.PREPARING, error = null, resultSize = 0L)
             }
@@ -2380,7 +2382,15 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
 
         val treeUri = state.customOutputTreeUri
         if (!treeUri.isNullOrBlank()) {
-            val treeError = MediaSaver.copyToTree(context, Uri.parse(treeUri), file, name)
+            // 传源文件名：输出目录万一就是源视频所在目录，且文件名模板去掉了
+            // `compressed` 后缀，目标名会和源视频同名 —— 必须避让，不能覆盖源文件。
+            val treeError = MediaSaver.copyToTree(
+                context,
+                Uri.parse(treeUri),
+                file,
+                name,
+                sourceName = state.originalName
+            )
             if (treeError == null) return null
             // A broken SAF folder must not lose a finished export: fall back to the gallery.
             return MediaSaver.copyToGallery(context, file, name)
@@ -2422,7 +2432,10 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun saveToCustomTree(context: Context, treeUri: Uri) {
-        runSave { file, name -> MediaSaver.copyToTree(context, treeUri, file, name) }
+        val sourceName = _uiState.value.originalName
+        runSave { file, name ->
+            MediaSaver.copyToTree(context, treeUri, file, name, sourceName = sourceName)
+        }
     }
 
     fun saveToGallery(context: Context) {

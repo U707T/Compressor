@@ -54,7 +54,6 @@ import androidx.compose.ui.unit.dp
 import compress.joshattic.us.R
 import compress.joshattic.us.model.BatchItem
 import compress.joshattic.us.model.BatchItemStatus
-import compress.joshattic.us.model.BatchLimits
 import compress.joshattic.us.model.CompressorUiState
 
 /**
@@ -147,7 +146,7 @@ private fun BatchQueueContent(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = stringResource(R.string.batch_max_items, BatchLimits.MAX_ITEMS),
+                        text = stringResource(R.string.batch_max_items),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

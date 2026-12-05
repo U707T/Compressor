@@ -36,22 +36,45 @@ object MediaSaver {
             }
         }
 
-    /** User-picked SAF folder. */
+    /**
+     * User-picked SAF folder.
+     *
+     * 覆盖同名文件的完整安全策略（1.8.2 之后又补了第 3 条）：
+     *
+     * 1. **先写 `.part`，写完再改名**：写到一半失败（空间不足 / provider 断连 /
+     *    SD 卡拔出）只丢临时文件，旧的成品原样保留。
+     * 2. **改名成功后才删旧文件**：rename 不支持时改用带时间戳的新名字，
+     *    两份都留着，绝不先删后写。
+     * 3. **绝不覆盖源视频本身**：如果用户把输出目录设成了源视频所在目录，
+     *    又把文件名模板里的 `compressed` 去掉，目标名就会和源视频同名 ——
+     *    这时旧逻辑会把**用户的原始视频**当成「旧成品」删掉。所以这里一旦
+     *    发现 `targetName` 与源视频同名，直接改用带时间戳的新名字，
+     *    宁可多一个文件，也不能动源文件。
+     *
+     * @param sourceName 源视频的显示名（含扩展名）。为 null 表示未知，此时
+     *        只做前两条保护。
+     */
     suspend fun copyToTree(
         context: Context,
         treeUri: Uri,
         file: File,
-        targetName: String
+        targetName: String,
+        sourceName: String? = null
     ): String? = withContext(Dispatchers.IO) {
         try {
             val tree = DocumentFile.fromTreeUri(context, treeUri)
             if (tree == null || !tree.canWrite()) return@withContext "Folder not writable"
-            // 先写临时名、写完再改名，最后才删旧文件：
-            // 旧实现是「先删同名旧成品 → 再写新文件」，写到一半失败（空间不足、
-            // provider 断连、SD 卡/USB 移除）就把上一次保存好的输出弄丢了。
-            val existing = tree.findFile(targetName)?.takeIf { it.isFile }
-            val tmpName = "$targetName.part"
-            tree.findFile(tmpName)?.takeIf { it.isFile }?.delete()
+
+            // 目标名与源视频同名 → 该名字可能已经被源文件占用，不能覆盖。
+            val safeName = if (sourceName != null && targetName.equals(sourceName, ignoreCase = true)) {
+                withTimestampSuffix(targetName)
+            } else {
+                targetName
+            }
+
+            val existing = tree.findFile(safeName)?.takeIf { it.isFile }
+            // 临时名加进程内唯一后缀，避免和用户自己叫 xxx.part 的文件撞名被误删。
+            val tmpName = "${safeName.substringBeforeLast('.')}.${System.nanoTime()}.part"
             val tmp = tree.createFile("video/mp4", tmpName)
                 ?: return@withContext context.getString(R.string.error_gallery_entry)
             val writeError: String? = try {
@@ -72,12 +95,10 @@ object MediaSaver {
                 runCatching { tmp.delete() }
                 return@withContext writeError
             }
-            if (!tmp.renameTo(targetName)) {
+            if (!tmp.renameTo(safeName)) {
                 // 某些 provider 不支持 renameTo：不要先删旧成品。
                 // 退回同目录一个不冲突的新名字，至少两份都保留，用户可手动清理旧版本。
-                val fallbackName = targetName.substringBeforeLast('.', targetName) +
-                    "_" + System.currentTimeMillis() +
-                    if (targetName.contains('.')) ".${targetName.substringAfterLast('.')}" else ""
+                val fallbackName = withTimestampSuffix(safeName)
                 if (!tmp.renameTo(fallbackName)) {
                     runCatching { tmp.delete() }
                     return@withContext "Rename failed; existing output was preserved"
@@ -90,6 +111,13 @@ object MediaSaver {
         } catch (e: Exception) {
             e.message ?: e.javaClass.simpleName
         }
+    }
+
+    /** `a.mp4` → `a_1733300000000.mp4`。用于避让同名文件。 */
+    private fun withTimestampSuffix(name: String): String {
+        val stem = name.substringBeforeLast('.', name)
+        val ext = if (name.contains('.')) ".${name.substringAfterLast('.')}" else ""
+        return "${stem}_${System.currentTimeMillis()}$ext"
     }
 
     /** MediaStore (Movies/Compressor) on Android 10+, app-specific folder below that. */

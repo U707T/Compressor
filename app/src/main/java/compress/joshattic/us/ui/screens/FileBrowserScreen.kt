@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -141,6 +142,12 @@ fun FileBrowserScreen(
 
     val parent: File? = currentDir.parentFile?.takeIf { it.canRead() && it != currentDir }
 
+    // 当前目录下可勾选的视频（不含子文件夹）。全选以它为准，
+    // 这样「全选」的结果和用户手动一个个点出来的完全一致。
+    // 注意：切换目录会清空已选（既有行为），所以 selected 里只会是当前目录的文件。
+    val selectableVideos = entries.filter { !it.isDirectory }
+    val allSelected = selectableVideos.isNotEmpty() && selected.size == selectableVideos.size
+
     BackHandler {
         if (currentDir != root && parent != null) {
             currentDir = parent
@@ -181,6 +188,39 @@ fun FileBrowserScreen(
                 },
                 actions = {
                     if (permissionGranted) {
+                        // 全选 / 取消全选：只在批量模式下有意义（单条模式点一下就返回）。
+                        // 目录里没有视频时置灰，避免点了没反应。
+                        if (isBatch) {
+                            IconButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    selected = if (allSelected) {
+                                        emptySet()
+                                    } else {
+                                        selectableVideos.toSet()
+                                    }
+                                },
+                                enabled = selectableVideos.isNotEmpty()
+                            ) {
+                                Icon(
+                                    // 全选后用同一个图标表示「取消全选」，避免再引一个
+                                    // 不保证存在的 material 图标（Deselect 只在较新版本里有）。
+                                    imageVector = Icons.Default.SelectAll,
+                                    contentDescription = stringResource(
+                                        if (allSelected) {
+                                            R.string.file_browser_deselect_all
+                                        } else {
+                                            R.string.file_browser_select_all
+                                        }
+                                    ),
+                                    tint = if (selectableVideos.isNotEmpty()) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                                    }
+                                )
+                            }
+                        }
                         IconButton(onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             showHidden = !showHidden
