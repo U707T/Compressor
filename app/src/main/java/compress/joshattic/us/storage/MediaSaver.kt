@@ -118,19 +118,30 @@ object MediaSaver {
                 return@withContext SaveResult(writeError)
             }
 
-            // 第 2 步：优先「改名即覆盖」，不需要先删任何东西。
-            if (tmp.renameTo(targetName)) {
-                return@withContext SaveResult(overwroteSource = replacesSource)
-            }
-
-            // 第 3 步：provider 不支持覆盖式改名 —— 此时才删同名旧文件，然后重试。
+            // 第 2 步：先删同名旧文件，再把临时文件改成正式名。
+            //
+            // 这里**不能**靠「先 rename，失败再删」来偷懒：`DocumentsContract
+            // .renameDocument` 遇到重名时不会覆盖，而是把文件自动改名成
+            // `名称 (1).mp4`，并且照样返回成功。所以 renameTo() 的返回值根本
+            // 不能当「已覆盖」的证据 —— 必须先删干净，再核对实际落地文件名。
             val existing = tree.findFile(targetName)?.takeIf { it.isFile }
-            if (existing != null) runCatching { existing.delete() }
+            if (existing != null && !existing.delete()) {
+                // 删不掉旧文件就绝不硬改，否则必然又生成一个「(1)」副本。
+                runCatching { tmp.delete() }
+                return@withContext SaveResult(
+                    "Could not replace the existing ${targetName}; it was left untouched"
+                )
+            }
             if (tmp.renameTo(targetName)) {
-                return@withContext SaveResult(overwroteSource = replacesSource)
+                // 只认「改完之后确实叫这个名字」，不认 renameTo 的返回值。
+                if (tree.findFile(targetName)?.isFile == true) {
+                    return@withContext SaveResult(overwroteSource = replacesSource)
+                }
             }
 
-            // 第 4 步：删了也改不回去，保留完整产物，别让用户白等一场导出。
+            // 第 3 步：改名没落在目标名上（provider 可能又塞了个「(1)」副本）。
+            // 清掉这次多出来的副本，再把产物存成一个明确不冲突的名字。
+            deleteSiblingDuplicates(tree, targetName)
             val fallbackName = uniqueName(tree, targetName)
             if (tmp.renameTo(fallbackName)) {
                 return@withContext SaveResult("Rename failed; output saved as $fallbackName")
@@ -139,6 +150,30 @@ object MediaSaver {
             SaveResult("Rename failed; output was not saved")
         } catch (e: Exception) {
             SaveResult(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /**
+     * 清掉 provider 因重名自动生成的 `名称 (1).mp4` 一类副本。
+     *
+     * 只匹配系统约定的小括号形式（`name (1).ext` / `name(1).ext`）。
+     * **不**匹配 `name_1.ext` —— 那可能是用户自己的文件，不能删。
+     *
+     * 只在「改名没落在目标名上」的兜底分支里调用：此时多出来的副本是本次
+     * 操作产生的垃圾，留着只会越积越多。
+     */
+    private fun deleteSiblingDuplicates(tree: DocumentFile, targetName: String) {
+        val stem = targetName.substringBeforeLast('.', targetName)
+        val ext = if (targetName.contains('.')) ".${targetName.substringAfterLast('.')}" else ""
+        val duplicatePattern =
+            Regex("^${Regex.escape(stem)}\\s*\\(\\d+\\)${Regex.escape(ext)}$")
+        runCatching {
+            tree.listFiles().forEach { child ->
+                val childName = child.name ?: return@forEach
+                if (child.isFile && duplicatePattern.matches(childName)) {
+                    runCatching { child.delete() }
+                }
+            }
         }
     }
 
@@ -221,6 +256,16 @@ object MediaSaver {
                 file.inputStream().use { input -> input.copyTo(out, COPY_BUFFER_BYTES) }
             } ?: return@withContext SaveResult("No output stream")
 
+            // 兜底：insert 仍可能被 MediaStore 改名成「名称 (1)」。查回真实
+            // DISPLAY_NAME，若不符就再改回目标名，避免用户看到多余编号。
+            val landedName = queryDisplayName(context, itemUri)
+            if (landedName != null && landedName != targetName) {
+                val rename = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, targetName)
+                }
+                runCatching { context.contentResolver.update(itemUri, rename, null, null) }
+            }
+
             val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
             context.contentResolver.update(itemUri, done, null, null)
             SaveResult(overwroteSource = replacesSource)
@@ -233,37 +278,109 @@ object MediaSaver {
         }
     }
 
-    /** 按 `RELATIVE_PATH + DISPLAY_NAME` 查同目录下的同名视频条目。 */
+    /**
+     * 按 `RELATIVE_PATH + DISPLAY_NAME` 查同目录下的同名视频条目。
+     *
+     * 各 ROM 对 `RELATIVE_PATH` 的存法不完全一致（带不带结尾斜杠、大小写），
+     * 所以先按路径精确匹配；匹配不到时退回**只按 DISPLAY_NAME + 路径前缀**查，
+     * 由调用方在内存里再筛一遍目录，避免因为格式差异漏掉旧条目、退化成新建
+     * 一个「(1)」副本。
+     */
     private fun findGalleryEntry(
         context: Context,
         collection: Uri,
         relativePath: String,
         displayName: String
     ): Uri? {
+        // 第一轮：精确匹配，两种斜杠写法都试。
+        val exactPaths = listOf("$relativePath/", relativePath)
+        for (path in exactPaths) {
+            queryEntryId(
+                context, collection,
+                "${MediaStore.Video.Media.RELATIVE_PATH} = ? AND " +
+                    "${MediaStore.Video.Media.DISPLAY_NAME} = ?",
+                arrayOf(path, displayName)
+            )?.let { return ContentUris.withAppendedId(collection, it) }
+        }
+
+        // 第二轮：放宽到同名前缀，再按目录名过滤（RELATIVE_PATH 末尾为
+        // `Compressor/` 或 `Compressor` 才算命中）。
+        val folderName = relativePath.substringAfterLast('/')
         return try {
-            // RELATIVE_PATH 在库里带结尾斜杠（Movies/Compressor/），这里两种都试。
-            val paths = listOf("$relativePath/", relativePath)
-            for (path in paths) {
-                context.contentResolver.query(
-                    collection,
-                    arrayOf(MediaStore.Video.Media._ID),
-                    "${MediaStore.Video.Media.RELATIVE_PATH} = ? AND " +
-                        "${MediaStore.Video.Media.DISPLAY_NAME} = ?",
-                    arrayOf(path, displayName),
-                    null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idIndex = cursor.getColumnIndex(MediaStore.Video.Media._ID)
-                        if (idIndex != -1 && !cursor.isNull(idIndex)) {
-                            return ContentUris.withAppendedId(
-                                collection,
-                                cursor.getLong(idIndex)
-                            )
-                        }
+            context.contentResolver.query(
+                collection,
+                arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.RELATIVE_PATH),
+                "${MediaStore.Video.Media.DISPLAY_NAME} = ?",
+                arrayOf(displayName),
+                null
+            )?.use { cursor ->
+                val idIndex = cursor.getColumnIndex(MediaStore.Video.Media._ID)
+                val pathIndex = cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
+                while (cursor.moveToNext()) {
+                    if (idIndex == -1 || cursor.isNull(idIndex)) continue
+                    val storedPath = if (pathIndex != -1 && !cursor.isNull(pathIndex)) {
+                        cursor.getString(pathIndex)
+                    } else {
+                        null
+                    }
+                    val inFolder = storedPath == null ||
+                        storedPath.trimEnd('/').substringAfterLast('/')
+                            .equals(folderName, ignoreCase = true)
+                    if (inFolder) {
+                        return ContentUris.withAppendedId(collection, cursor.getLong(idIndex))
                     }
                 }
+                null
             }
+        } catch (_: Exception) {
             null
+        }
+    }
+
+    /** 跑一条只查 `_ID` 的查询，返回第一条命中的 id。 */
+    private fun queryEntryId(
+        context: Context,
+        collection: Uri,
+        selection: String,
+        args: Array<String>
+    ): Long? {
+        return try {
+            context.contentResolver.query(
+                collection,
+                arrayOf(MediaStore.Video.Media._ID),
+                selection,
+                args,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idIndex = cursor.getColumnIndex(MediaStore.Video.Media._ID)
+                    if (idIndex != -1 && !cursor.isNull(idIndex)) cursor.getLong(idIndex) else null
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** 查某个 MediaStore 条目当前的 DISPLAY_NAME。 */
+    private fun queryDisplayName(context: Context, uri: Uri): String? {
+        return try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.Video.Media.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
+                    if (index != -1 && !cursor.isNull(index)) cursor.getString(index) else null
+                } else {
+                    null
+                }
+            }
         } catch (_: Exception) {
             null
         }

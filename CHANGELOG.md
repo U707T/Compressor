@@ -3,6 +3,22 @@
 All notable changes to this fork of Compressor are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.4] — 2026-12-05
+
+### Fixed
+
+- **同名覆盖仍然会生成「名称 (1).mp4」**。1.9.3 假定 `renameTo()` 返回 true 就等于
+  「已经覆盖成功」，但 `DocumentsContract.renameDocument` 遇到重名时**不覆盖**，
+  而是把文件改名成 `名称 (1).mp4` 并照样返回成功 —— 于是第 2 步误判成功直接返回，
+  永远走不到删除旧文件那一步。
+  现在改为：**先删同名旧文件，再改名，并且忽略 `renameTo` 的返回值**，
+  只认「改完之后目录里确实存在目标名」这一事实。若 provider 仍塞出 `(N)` 副本，
+  会在兜底分支里清掉。
+- **相册路径的同名条目可能查不到**。部分 ROM 的 `RELATIVE_PATH` 存法不一致
+  （结尾斜杠、大小写），精确匹配失败就会退化成 `insert` 新条目、又生成 `(1)`。
+  现在先精确匹配，失败再按 `DISPLAY_NAME` 查、在内存里按目录名过滤。
+  另外 `insert` 之后会回查真实 `DISPLAY_NAME`，被改名就立刻改回目标名。
+
 ## [1.9.3] — 2026-12-05
 
 ### Fixed
