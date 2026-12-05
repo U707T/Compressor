@@ -79,12 +79,14 @@ class BatchModelsTest {
 
     @Test
     fun pickerCeilingIsPositiveAndNotTiedToTheQueueLimit() {
-        // 系统照片选择器的上限由平台决定，必须始终 ≥ 2，否则 AndroidX 的
+        // 只测纯函数：pickerMaxItems() 会读 Build.VERSION / MediaStore，
+        // 在 JVM 单测里属于「not mocked」的平台调用，不适合在这里断言。
+        // 平台返回 0 / 1（异常值）时必须收敛到 2，否则 AndroidX 的
         // require(maxItems > 1) 会在组合期抛异常。
-        assertTrue(BatchLimits.pickerMaxItems() >= 2)
-        // 平台返回 0 / 1（异常值）时也要被收敛到 2。
         assertEquals(2, BatchLimits.platformPickerMaxItems(0))
         assertEquals(2, BatchLimits.platformPickerMaxItems(1))
+        assertEquals(2, BatchLimits.platformPickerMaxItems(2))
         assertEquals(150, BatchLimits.platformPickerMaxItems(150))
+        assertTrue(BatchLimits.LEGACY_PICKER_MAX_ITEMS >= 2)
     }
 }
