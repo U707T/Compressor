@@ -55,6 +55,7 @@ import compress.joshattic.us.model.QualityPresetConfig
 import compress.joshattic.us.model.TargetSizePreset
 import compress.joshattic.us.model.VideoPickerMode
 import compress.joshattic.us.storage.MediaSaver
+import compress.joshattic.us.storage.UnsavedOutputs
 import compress.joshattic.us.service.CompressionForegroundService
 import compress.joshattic.us.utils.DeleteMediaResult
 import compress.joshattic.us.utils.DeviceProfile
@@ -201,7 +202,25 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         ) }
         checkSupportedCodecs()
         clearCache()
+        pruneUnsavedOutputs()
         loadDeviceProfile()
+    }
+
+    /**
+     * Drops recovered exports that outlived the retention window.
+     *
+     * `files/unsaved_batch/` keeps finished encodes whose save failed, but it has no
+     * UI entry yet; without pruning it would grow forever. Pruning runs once per
+     * process start, when no batch or result screen can still reference the files.
+     */
+    private fun pruneUnsavedOutputs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                UnsavedOutputs.prune(
+                    UnsavedOutputs.directory(getApplication<Application>().filesDir)
+                )
+            }
+        }
     }
 
     /** Detects the SoC/GPU profile off the main thread and publishes it to the UI. */
@@ -494,6 +513,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     saveSuccess = false,
                     saveFallbackReason = null,
                     savedAsName = null,
+                    unsavedOutputPath = null,
                     outputOverwroteSource = false,
                     saveError = null,
                     isSaving = false,
@@ -1507,6 +1527,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 saveSuccess = false,
                 saveFallbackReason = null,
                 savedAsName = null,
+                unsavedOutputPath = null,
                 outputOverwroteSource = false,
                 isSaving = false,
                 isOriginalDeleted = false,
@@ -1602,6 +1623,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         saveSuccess = false,
                         saveFallbackReason = null,
                         savedAsName = null,
+                        unsavedOutputPath = null,
                         outputOverwroteSource = false,
                         saveError = null,
                         isSaving = false,
@@ -1929,34 +1951,12 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     /** Moves/copies one unsaved export to durable app-private files for retry or recovery. */
-    private fun preserveUnsavedOutput(source: File, preferredName: String?): File? {
-        if (!source.exists()) return null
-        val dir = File(getApplication<Application>().filesDir, "unsaved_batch")
-        if (!dir.exists() && !dir.mkdirs()) return null
-        if (runCatching { source.canonicalFile.parentFile == dir.canonicalFile }.getOrDefault(false)) {
-            return source
-        }
-        val safeName = preferredName?.replace(Regex("[\\\\/:*?\"<>|]"), "_") ?: source.name
-        var target = File(dir, safeName)
-        var counter = 2
-        while (target.exists()) {
-            val stem = safeName.substringBeforeLast('.', safeName)
-            val ext = if (safeName.contains('.')) ".${safeName.substringAfterLast('.')}" else ""
-            target = File(dir, "${stem}_$counter$ext")
-            counter++
-        }
-        // cacheDir and filesDir normally share a filesystem, so rename is fast
-        // and avoids copying multi-gigabyte exports. Fall back to copy only when
-        // the filesystem/provider refuses the move.
-        if (source.renameTo(target)) return target
-        val copied = runCatching {
-            source.copyTo(target, overwrite = false)
-            true
-        }.getOrDefault(false)
-        if (!copied) return null
-        runCatching { source.delete() }
-        return target
-    }
+    private fun preserveUnsavedOutput(source: File, preferredName: String?): File? =
+        UnsavedOutputs.preserve(
+            source,
+            UnsavedOutputs.directory(getApplication<Application>().filesDir),
+            preferredName
+        )
 
     private fun finishBatch(cancelled: Boolean) {
         val state = _uiState.value
@@ -2158,6 +2158,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 saveSuccess = false,
                 saveFallbackReason = null,
                 savedAsName = null,
+                unsavedOutputPath = null,
                 outputOverwroteSource = false,
                 isSaving = false,
                 warnings = plan.warnings + additionalWarnings
@@ -2961,7 +2962,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 isSaving = true,
                 saveError = null,
                 saveFallbackReason = null,
-                savedAsName = null
+                savedAsName = null,
+                unsavedOutputPath = null
             )
         }
 
@@ -2976,8 +2978,23 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             } else {
                 block(file, requestedName)
             }
+            // 保存失败时把成品移出 cacheDir：否则用户离开结果页或下次启动时
+            // clearCache() 会删掉数小时的编码。移到 files/unsaved_batch/ 后
+            // 结果页仍能重试保存/分享，reset() 也不会再删它（Y2）。
+            val preservedPath = if (!result.isSuccess && file != null && file.exists()) {
+                withContext(Dispatchers.IO) {
+                    UnsavedOutputs.preserve(
+                        file,
+                        UnsavedOutputs.directory(getApplication<Application>().filesDir),
+                        requestedName
+                    )?.absolutePath
+                }
+            } else {
+                null
+            }
+            val recoverableUri = preservedPath?.let { Uri.fromFile(File(it)) }
             // A failed save must not look like a failed compression: the finished
-            // file is still in the cache and the user can retry or share it.
+            // file is still available and the user can retry or share it.
             _uiState.update {
                 it.copy(
                     isSaving = false,
@@ -2993,6 +3010,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     } else {
                         null
                     },
+                    unsavedOutputPath = preservedPath,
+                    compressedUri = recoverableUri ?: it.compressedUri,
                     saveError = describeSaveError(result)?.let { message ->
                         getApplication<Application>().getString(R.string.error_save_failed, message)
                     }

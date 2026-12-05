@@ -74,6 +74,7 @@
     <string name="save_error_banner">尚未保存：%1$s</string>
     <string name="save_fallback_to_gallery">自定义目录不可写（%1$s），已改为保存到 Movies/Compressor。</string>
     <string name="saved_as_unique_name">已另存为 %1$s（使用唯一名称，不覆盖源视频）。</string>
+    <string name="save_output_preserved">成品已保留，可重试保存或分享。</string>
     <string name="error_prefix">错误：%1$s</string>
     <string name="select_video">选择要压缩的视频</string>
     <string name="add_video_desc">添加视频</string>

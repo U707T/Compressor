@@ -281,6 +281,18 @@ fun ResultScreen(
             )
         }
 
+        // 保存失败但成品已移入 files/unsaved_batch/：明确告诉用户编码没丢，
+        // 还能用上面的「分享」或再点一次保存（Y2）。
+        if (state.saveError != null && state.unsavedOutputPath != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.save_output_preserved),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
         // 配置的自定义目录不可写时成品回退到了相册：必须告诉用户真实落点，
         // 不能只显示「已保存」让人去自定义目录里找（Y1）。
         val saveFallbackReason = state.saveFallbackReason

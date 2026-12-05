@@ -59,6 +59,13 @@ data class CompressorUiState(
      * 仅在与期望名不同时非空，用于结果页提示「已另存为 xxx」。
      */
     val savedAsName: String? = null,
+    /**
+     * 单条导出保存失败后，成品被移入 `files/unsaved_batch/` 的路径。
+     *
+     * 非空时 `compressedUri` 也指向这个持久文件：结果页的「分享」与「重试保存」
+     * 仍然可用，且 `reset()`/下次启动的 cache 清理不会删掉数小时的编码。
+     */
+    val unsavedOutputPath: String? = null,
     val saveError: String? = null,
     val isSaving: Boolean = false,
     val isOriginalDeleted: Boolean = false,

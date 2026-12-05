@@ -80,6 +80,7 @@
     <string name="save_error_banner">Not saved yet: %1$s</string>
     <string name="save_fallback_to_gallery">Custom folder was not writable (%1$s). Saved to Movies/Compressor instead.</string>
     <string name="saved_as_unique_name">Saved as %1$s (unique name, so the source video is not overwritten).</string>
+    <string name="save_output_preserved">The finished video was kept — retry saving or share it.</string>
     <string name="error_prefix">Error: %1$s</string>
     <string name="select_video">Select a video to compress</string>
     <string name="add_video_desc">Add Video</string>
