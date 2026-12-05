@@ -55,6 +55,7 @@ import compress.joshattic.us.R
 import compress.joshattic.us.model.BatchItem
 import compress.joshattic.us.model.BatchItemStatus
 import compress.joshattic.us.model.CompressorUiState
+import compress.joshattic.us.model.galleryFallbackSaves
 
 /**
  * Queue, progress and summary for batch compression: one screen, three states,
@@ -433,6 +434,9 @@ private fun BatchSummaryContent(
     val failedItems = state.batchItems.withIndex()
         .filter { it.value.status == BatchItemStatus.FAILED }
         .toList()
+    // 自定义目录不可写时成品会回退到相册；这些条目是 DONE，不属于「失败」，
+    // 但落点与汇总页文案必须如实反映（Y1）。
+    val galleryFallbacks = state.batchItems.galleryFallbackSaves()
 
     Column(
         modifier = Modifier
@@ -498,13 +502,29 @@ private fun BatchSummaryContent(
                     )
                 }
                 Spacer(Modifier.height(16.dp))
-                Text(
-                    text = state.customOutputTreeUri?.let {
-                        stringResource(R.string.batch_saved_to_folder, state.customOutputFolderName ?: it)
-                    } ?: stringResource(R.string.batch_saved_to_gallery),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (summary.succeeded > 0) {
+                    val configuredFolder = state.customOutputFolderName ?: state.customOutputTreeUri
+                    Text(
+                        text = when {
+                            configuredFolder == null -> stringResource(R.string.batch_saved_to_gallery)
+                            galleryFallbacks.isEmpty() ->
+                                stringResource(R.string.batch_saved_to_folder, configuredFolder)
+                            galleryFallbacks.size == summary.succeeded ->
+                                stringResource(R.string.batch_saved_to_gallery_fallback, configuredFolder)
+                            else -> stringResource(
+                                R.string.batch_saved_to_mixed,
+                                configuredFolder,
+                                galleryFallbacks.size
+                            )
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (galleryFallbacks.isEmpty()) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        }
+                    )
+                }
             }
         }
 
@@ -553,6 +573,32 @@ private fun BatchSummaryContent(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        if (galleryFallbacks.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.errorContainer
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = stringResource(R.string.batch_fallback_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    galleryFallbacks.forEach { item ->
+                        Text(
+                            text = "${item.displayName}: ${item.saveFallbackReason}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
                     }
                 }
             }

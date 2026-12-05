@@ -281,6 +281,20 @@ fun ResultScreen(
             )
         }
 
+        // 配置的自定义目录不可写时成品回退到了相册：必须告诉用户真实落点，
+        // 不能只显示「已保存」让人去自定义目录里找（Y1）。
+        val saveFallbackReason = state.saveFallbackReason
+        if (state.saveSuccess && saveFallbackReason != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = stringResource(R.string.save_fallback_to_gallery, saveFallbackReason),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
         // 输出可能按原名覆盖了源视频本身（自定义目录 + 文件名模板不含额外后缀）。
         // 这种情况下「删除原视频」删的就是刚存好的成品，必须隐藏按钮。
         val outputReplacedSource = state.outputOverwroteSource

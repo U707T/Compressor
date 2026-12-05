@@ -47,6 +47,12 @@ data class CompressorUiState(
     val error: String? = null,
     val errorLog: String? = null,
     val saveSuccess: Boolean = false,
+    /**
+     * 单条导出的保存回退原因：配置了自定义目录但目录不可写，成品实际存到了相册。
+     *
+     * 保存成功但该字段非空时，结果页必须显示实际落点，不能只用「已保存」。
+     */
+    val saveFallbackReason: String? = null,
     val saveError: String? = null,
     val isSaving: Boolean = false,
     val isOriginalDeleted: Boolean = false,

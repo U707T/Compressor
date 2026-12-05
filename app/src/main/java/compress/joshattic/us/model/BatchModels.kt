@@ -43,7 +43,14 @@ data class BatchItem(
     /** 本次导出使用的目标文件名与源显示名，重试保存时复用，避免依赖已被重置的 UI 状态。 */
     val outputName: String? = null,
     val sourceName: String? = null,
-    val sourceUriString: String? = null
+    val sourceUriString: String? = null,
+    /**
+     * 配置了自定义输出目录、但该目录不可写而回退保存到相册时的失败原因。
+     *
+     * 非空表示这一条**其实保存成功了**，只是落点与配置不同：汇总页必须如实说明
+     * 「自定义目录不可写，已保存到相册」，不能继续显示「已保存到 <自定义目录>」。
+     */
+    val saveFallbackReason: String? = null
 ) {
     val savedBytes: Long
         get() = if (originalSize > 0L && resultSize > 0L) {
@@ -56,6 +63,10 @@ data class BatchItem(
     val formattedResultSize: String get() = formatFileSize(resultSize)
     val formattedSavedBytes: String get() = formatFileSize(savedBytes)
 }
+
+/** 保存成功、但实际落点是被回退的相册（而非配置的自定义目录）的条目。 */
+fun List<BatchItem>.galleryFallbackSaves(): List<BatchItem> =
+    filter { it.status == BatchItemStatus.DONE && it.saveFallbackReason != null }
 
 /** Final tally shown on the batch summary screen. */
 data class BatchSummary(
@@ -71,6 +82,26 @@ data class BatchSummary(
     val formattedOriginalBytes: String get() = formatFileSize(originalBytes)
     val formattedResultBytes: String get() = formatFileSize(resultBytes)
     val allSucceeded: Boolean get() = failed == 0 && succeeded > 0
+
+    /**
+     * Recomputes the tally after a failed save was retried.
+     *
+     * The counts and byte totals follow the current item states; the `cancelled`
+     * note survives only while the queue still contains an item that was never
+     * processed. Otherwise a cancelled batch whose failed item was retried
+     * successfully kept showing 「已取消」 next to a fully successful summary.
+     */
+    fun recomputedFor(items: List<BatchItem>): BatchSummary {
+        val completed = items.filter { it.status == BatchItemStatus.DONE }
+        return copy(
+            total = items.size,
+            succeeded = completed.size,
+            failed = items.count { it.status == BatchItemStatus.FAILED },
+            cancelled = cancelled && items.any { it.status == BatchItemStatus.CANCELLED },
+            originalBytes = completed.sumOf { it.originalSize },
+            resultBytes = completed.sumOf { it.resultSize }
+        )
+    }
 }
 
 /**

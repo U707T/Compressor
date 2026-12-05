@@ -492,6 +492,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     error = null,
                     errorLog = null,
                     saveSuccess = false,
+                    saveFallbackReason = null,
                     outputOverwroteSource = false,
                     saveError = null,
                     isSaving = false,
@@ -1503,6 +1504,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 error = null,
                 errorLog = null,
                 saveSuccess = false,
+                saveFallbackReason = null,
                 outputOverwroteSource = false,
                 isSaving = false,
                 isOriginalDeleted = false,
@@ -1596,6 +1598,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         isCompressing = false,
                         progress = 0f,
                         saveSuccess = false,
+                        saveFallbackReason = null,
                         outputOverwroteSource = false,
                         saveError = null,
                         isSaving = false,
@@ -1788,7 +1791,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 updateBatchItem(index, generation) {
                     it.copy(
                         status = if (saveError == null) BatchItemStatus.DONE else BatchItemStatus.FAILED,
-                        error = saveError,
+                        error = describeSaveError(saveResult),
+                        saveFallbackReason = if (saveError == null) saveResult.fallbackReason else null,
                         resultSize = resultSize,
                         pendingOutputPath = recoverablePath,
                         outputName = outputName,
@@ -2141,6 +2145,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 errorLog = null,
                 compressedUri = null,
                 saveSuccess = false,
+                saveFallbackReason = null,
                 outputOverwroteSource = false,
                 isSaving = false,
                 warnings = plan.warnings + additionalWarnings
@@ -2783,7 +2788,11 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         if (!file.exists()) {
             return MediaSaver.SaveResult(getApplication<Application>().getString(R.string.error_file_lost))
         }
-        return persistOutput(context, file, name, sourceName, sourceUri, protectedSourceNames)
+        return persistOutput(
+            context, file, name, sourceName, sourceUri,
+            treeUri = _uiState.value.customOutputTreeUri,
+            protectedSourceNames = protectedSourceNames
+        )
     }
 
     /**
@@ -2792,6 +2801,12 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
      * Kept separate from [persistBatchOutput] so the batch summary can retry a
      * failed save later without depending on the (by then reset) single-item UI
      * state.
+     *
+     * [treeUri] is the configured custom SAF folder; null means "gallery". If the
+     * folder cannot be written the export still falls back to the gallery, but the
+     * SAF failure is returned in [MediaSaver.SaveResult.fallbackReason] so callers
+     * can report where the file *actually* went instead of claiming the custom
+     * folder (Y1).
      */
     private suspend fun persistOutput(
         context: Context,
@@ -2799,9 +2814,9 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         name: String,
         sourceName: String?,
         sourceUri: Uri?,
+        treeUri: String?,
         protectedSourceNames: Set<String> = emptySet()
     ): MediaSaver.SaveResult {
-        val treeUri = _uiState.value.customOutputTreeUri
         if (!treeUri.isNullOrBlank()) {
             val result = MediaSaver.copyToTree(
                 context,
@@ -2813,13 +2828,14 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 protectedSourceNames = protectedSourceNames
             )
             if (result.isSuccess) return result
-            // A broken SAF folder must not lose a finished export: fall back to the gallery.
+            // A broken SAF folder must not lose a finished export: fall back to the
+            // gallery, but keep the SAF failure so the UI reports the real location.
             return MediaSaver.copyToGallery(
                 context, file, name,
                 sourceName = sourceName,
                 sourceUri = sourceUri,
                 protectedSourceNames = protectedSourceNames
-            )
+            ).copy(fallbackReason = result.error)
         }
         return MediaSaver.copyToGallery(
             context, file, name,
@@ -2827,6 +2843,18 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             sourceUri = sourceUri,
             protectedSourceNames = protectedSourceNames
         )
+    }
+
+    /**
+     * Combines the gallery/custom-folder error with the fallback error for display.
+     *
+     * When the configured custom folder was unwritable and the gallery save failed
+     * too, the raw gallery error alone would hide the primary reason.
+     */
+    internal fun describeSaveError(result: MediaSaver.SaveResult): String? {
+        val error = result.error ?: return null
+        val primary = result.fallbackReason
+        return if (primary.isNullOrBlank() || primary == error) error else "$error ($primary)"
     }
 
     /**
@@ -2859,13 +2887,18 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch(Dispatchers.IO) {
             val sourceUri = item.sourceUriString?.let(Uri::parse) ?: item.uri
-            val saveResult = persistOutput(context, file, name, item.sourceName, sourceUri, protectedSourceNames)
+            val saveResult = persistOutput(
+                context, file, name, item.sourceName, sourceUri,
+                treeUri = _uiState.value.customOutputTreeUri,
+                protectedSourceNames = protectedSourceNames
+            )
             if (saveResult.isSuccess) runCatching { file.delete() }
             saveResult.savedName?.let { batchOutputNames.add(it.lowercase(Locale.US)) }
             updateBatchItem(index, generation) {
                 it.copy(
                     status = if (saveResult.isSuccess) BatchItemStatus.DONE else BatchItemStatus.FAILED,
-                    error = saveResult.error,
+                    error = describeSaveError(saveResult),
+                    saveFallbackReason = if (saveResult.isSuccess) saveResult.fallbackReason else null,
                     pendingOutputPath = if (saveResult.isSuccess) null else {
                         preserveUnsavedOutput(file, name)?.absolutePath ?: path
                     }
@@ -2878,16 +2911,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     private fun refreshBatchSummaryAfterRetry() {
         _uiState.update { state ->
             val summary = state.batchSummary ?: return@update state
-            val completed = state.batchItems.filter { it.status == BatchItemStatus.DONE }
-            val failed = state.batchItems.count { it.status == BatchItemStatus.FAILED }
-            state.copy(
-                batchSummary = summary.copy(
-                    succeeded = completed.size,
-                    failed = failed,
-                    originalBytes = completed.sumOf { it.originalSize },
-                    resultBytes = completed.sumOf { it.resultSize }
-                )
-            )
+            state.copy(batchSummary = summary.recomputedFor(state.batchItems))
         }
     }
 
@@ -2902,7 +2926,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         if (currentState.isSaving) return
         val compressedUri = currentState.compressedUri ?: return
 
-        _uiState.update { it.copy(isSaving = true, saveError = null) }
+        _uiState.update { it.copy(isSaving = true, saveError = null, saveFallbackReason = null) }
 
         viewModelScope.launch {
             val path = compressedUri.path
@@ -2921,7 +2945,10 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     isSaving = false,
                     saveSuccess = result.isSuccess,
                     outputOverwroteSource = result.overwroteSource,
-                    saveError = result.error?.let { message ->
+                    // Only report the fallback when the save actually succeeded;
+                    // otherwise saveError already carries both failure reasons.
+                    saveFallbackReason = if (result.isSuccess) result.fallbackReason else null,
+                    saveError = describeSaveError(result)?.let { message ->
                         getApplication<Application>().getString(R.string.error_save_failed, message)
                     }
                 )
@@ -2938,11 +2965,13 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         val currentState = _uiState.value
         val sourceName = currentState.originalName
         val sourceUri = currentState.selectedUri
+        // Explicit tree (not the persisted pref) so a just-changed output folder is
+        // honoured on the first save; an unwritable folder still falls back to the
+        // gallery and reports that in the result.
         runSave { file, name ->
-            MediaSaver.copyToTree(
-                context, treeUri, file, name,
-                sourceName = sourceName,
-                sourceUri = sourceUri
+            persistOutput(
+                context, file, name, sourceName, sourceUri,
+                treeUri = treeUri.toString()
             )
         }
     }
@@ -2953,10 +2982,9 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         val sourceName = currentState.originalName
         val sourceUri = currentState.selectedUri
         runSave { file, name ->
-            MediaSaver.copyToGallery(
-                context, file, name,
-                sourceName = sourceName,
-                sourceUri = sourceUri
+            persistOutput(
+                context, file, name, sourceName, sourceUri,
+                treeUri = null
             )
         }
     }

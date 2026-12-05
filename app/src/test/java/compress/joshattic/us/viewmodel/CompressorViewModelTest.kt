@@ -11,6 +11,7 @@ import compress.joshattic.us.model.FilenameSegment
 import compress.joshattic.us.model.QualityPreset
 import compress.joshattic.us.model.QualityPresetConfig
 import compress.joshattic.us.model.VideoPickerMode
+import compress.joshattic.us.storage.MediaSaver
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -48,6 +49,24 @@ class CompressorViewModelTest {
 
         done.complete(true)
         assertFalse("已完成的导出不再接收迟到回调", viewModel.isCurrentExport(currentToken, done))
+    }
+
+    @Test
+    fun saveErrorMentionsCustomFolderWhenTheFallbackAlsoFailed() {
+        // Y1：自定义目录不可写 + 相册也失败时，不能只显示相册的错误原因。
+        assertNull(viewModel.describeSaveError(MediaSaver.SaveResult(error = "No output stream")))
+        assertEquals(
+            "No output stream (Folder not writable)",
+            viewModel.describeSaveError(
+                MediaSaver.SaveResult(error = "No output stream", fallbackReason = "Folder not writable")
+            )
+        )
+        assertEquals(
+            "No output stream",
+            viewModel.describeSaveError(
+                MediaSaver.SaveResult(error = "No output stream", fallbackReason = "No output stream")
+            )
+        )
     }
 
     @Test

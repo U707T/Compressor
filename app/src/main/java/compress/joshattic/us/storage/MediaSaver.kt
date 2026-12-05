@@ -37,11 +37,16 @@ object MediaSaver {
      *
      * @param error null means success; otherwise a human-readable failure reason.
      * @param overwroteSource true only when this operation actually replaced the selected source.
+     * @param savedName the name the destination actually accepted (may differ from the requested one).
+     * @param fallbackReason set by the caller when the configured custom folder was
+     *   unwritable and the file was saved to the gallery instead. Non-null on a
+     *   successful result means "saved, but not where the user configured".
      */
     data class SaveResult(
         val error: String? = null,
         val overwroteSource: Boolean = false,
-        val savedName: String? = null
+        val savedName: String? = null,
+        val fallbackReason: String? = null
     ) {
         val isSuccess: Boolean get() = error == null
     }

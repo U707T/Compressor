@@ -4,6 +4,7 @@ import compress.joshattic.us.model.BatchItem
 import compress.joshattic.us.model.BatchItemStatus
 import compress.joshattic.us.model.BatchLimits
 import compress.joshattic.us.model.BatchSummary
+import compress.joshattic.us.model.galleryFallbackSaves
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -67,6 +68,60 @@ class BatchModelsTest {
 
         assertFalse(summary.allSucceeded)
         assertTrue(summary.cancelled)
+    }
+
+    @Test
+    fun retryRecomputeUpdatesTotalsAndDropsStaleCancelFlag() {
+        // L2 回归：保存失败重试成功后，汇总必须按条目现状重算；
+        // 已没有 CANCELLED 条目时不能再显示「已取消」。
+        val retriedDone = BatchItem(
+            uri = uri, displayName = "retried.mp4", status = BatchItemStatus.DONE,
+            originalSize = 100L, resultSize = 40L
+        )
+        val stillQueuedCancelled = BatchItem(
+            uri = uri, displayName = "left.mp4", status = BatchItemStatus.CANCELLED
+        )
+        val failed = BatchItem(
+            uri = uri, displayName = "failed.mp4", status = BatchItemStatus.FAILED
+        )
+        val summary = BatchSummary(
+            total = 3, succeeded = 1, failed = 1, cancelled = true,
+            originalBytes = 100L, resultBytes = 40L
+        )
+
+        val withCancelledItem = summary.recomputedFor(listOf(retriedDone, failed, stillQueuedCancelled))
+        assertTrue("队列里还有未处理的条目时保留「已取消」", withCancelledItem.cancelled)
+
+        val allDone = summary.recomputedFor(
+            listOf(
+                retriedDone,
+                retriedDone.copy(displayName = "second.mp4", originalSize = 60L, resultSize = 20L)
+            )
+        )
+        assertEquals(2, allDone.succeeded)
+        assertEquals(0, allDone.failed)
+        assertFalse("所有条目都已完成后不应残留「已取消」", allDone.cancelled)
+        assertEquals(160L, allDone.originalBytes)
+        assertEquals(60L, allDone.resultBytes)
+        assertEquals(100L, allDone.savedBytes)
+    }
+
+    @Test
+    fun galleryFallbackSavesOnlyListsSuccessfulFallbackItems() {
+        // Y1 回归：自定义目录不可写而改存相册的条目是 DONE（不是 FAILED），
+        // 汇总页需要单独识别它们并显示真实落点。
+        val fallback = BatchItem(
+            uri = uri, displayName = "fallback.mp4", status = BatchItemStatus.DONE,
+            saveFallbackReason = "Folder not writable"
+        )
+        val plainDone = BatchItem(uri = uri, displayName = "plain.mp4", status = BatchItemStatus.DONE)
+        val failed = BatchItem(
+            uri = uri, displayName = "failed.mp4", status = BatchItemStatus.FAILED,
+            saveFallbackReason = "Folder not writable"
+        )
+
+        assertEquals(listOf(fallback), listOf(fallback, plainDone, failed).galleryFallbackSaves())
+        assertTrue(emptyList<BatchItem>().galleryFallbackSaves().isEmpty())
     }
 
     @Test
