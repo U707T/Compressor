@@ -318,10 +318,13 @@ class CompressorViewModelTest {
         ).apply { isAccessible = true }.newInstance(sourceMime, 3840, 2160, 60f)
         val probeClass = CompressorViewModel::class.java.declaredClasses
             .single { it.simpleName == "TrackProbe" }
+        // TrackProbe 现在多一个 probeSucceeded 参数（区分「探测失败」与「确实无音轨」），
+        // 反射必须按完整签名构造。
         val probe = probeClass.getDeclaredConstructor(
             videoInfoClass, String::class.java,
-            Int::class.javaPrimitiveType, Int::class.javaPrimitiveType
-        ).apply { isAccessible = true }.newInstance(videoInfo, null, 0, -1)
+            Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType
+        ).apply { isAccessible = true }.newInstance(videoInfo, null, 0, -1, true)
         val method = CompressorViewModel::class.java.getDeclaredMethod(
             "buildCompressionPlan", probeClass, CompressorUiState::class.java
         ).apply { isAccessible = true }
@@ -336,8 +339,34 @@ class CompressorViewModelTest {
     }
 
     @Test
-    fun testCompressedOutputFileName() {
-        val state = CompressorUiState(
+    fun testProbeFailureDoesNotDropAudio() {
+        // 回归：探测失败曾被当成「确实没有音轨」，导出因此 setRemoveAudio(true)，
+        // 成品能播但没有声音 —— 用户看到的就是「随机丢声」。
+        val probeClass = CompressorViewModel::class.java.declaredClasses
+            .single { it.simpleName == "TrackProbe" }
+        val ctor = probeClass.getDeclaredConstructor(
+            CompressorViewModel::class.java.declaredClasses
+                .single { it.simpleName == "VideoTrackInfo" },
+            String::class.java,
+            Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType
+        ).apply { isAccessible = true }
+
+        // 探测失败（没有 video / audio，probeSucceeded=false）→ 必须按「可能有音频」处理。
+        val failed = ctor.newInstance(null, null, 0, -1, false)
+        val shouldCarry = probeClass.getDeclaredMethod("getShouldCarryAudio")
+            .apply { isAccessible = true }.invoke(failed) as Boolean
+        assertTrue("探测失败时必须保留音频", shouldCarry)
+
+        // 探测成功且确实没有音轨 → 才允许移除音频。
+        val noAudio = ctor.newInstance(null, null, 0, -1, true)
+        val shouldCarry2 = probeClass.getDeclaredMethod("getShouldCarryAudio")
+            .apply { isAccessible = true }.invoke(noAudio) as Boolean
+        assertFalse("确认无音轨时才可移除音频", shouldCarry2)
+    }
+
+    @Test
+    fun testCompressedOutputFileName() {        val state = CompressorUiState(
             originalName = "myvideo.mp4",
             targetResolutionHeight = 720,
             targetFps = 30,

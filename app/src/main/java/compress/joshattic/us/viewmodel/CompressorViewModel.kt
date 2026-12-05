@@ -1897,7 +1897,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             // 音频自检失败后的重试：强制走编码路径，不再依赖 passthrough。
             // passthrough 一旦判定偏差就会静默丢音频，重试必须绕开它。
             !allowAudioRetry &&
-            if (safeMode) {
+            (if (safeMode) {
                 // 兼容模式：放弃音量处理，但**音频本身必须保留**。
                 // 旧注释写的是 "Skip the audio pipeline entirely"，实现上却只是走
                 // 直通（不跑 VolumeAudioProcessor），并没有移除音轨；保留直通即可。
@@ -1905,7 +1905,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             } else {
                 currentState.audioVolume == 1f &&
                     (currentState.audioBitrate == 0 || currentState.audioBitrate == sourceAudioBitrate)
-            }
+            })
 
         // 探测失败不等于没有音轨：probe.shouldCarryAudio 在「确实无音轨」时才为
         // false，探测异常时按有音频处理，避免偶发失败让成品静默丢声。
@@ -2040,7 +2040,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                              allowSafeModeRetry = allowSafeModeRetry,
                              allowAudioRetry = true
                          )
-                         return
+                         return@onCompleted
                      }
 
                      _uiState.update { 
