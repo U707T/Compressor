@@ -53,10 +53,10 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 
 - 从内置浏览器多选（支持**全选当前文件夹**）、照片选择器多选、第三方应用多选，或直接多选分享到 Compressor
 - **队列不限条数**，顺序执行（一次只开一路硬件编码器，避免联发科第二路 4K 会话失败）
-- 每条独立状态、失败不中断队列；保存失败可在汇总页重试或分享，退出汇总时未保存成品保留在应用私有 `files/unsaved_batch/` 目录
+- 每条独立状态、失败不中断队列；保存失败可在汇总页重试或分享，退出汇总时未保存成品保留在应用私有 `files/unsaved_batch/` 目录（启动时清理 7 天前或超过 2GB 的旧文件）；单条导出保存失败也会保留成品，可在结果页重试保存或分享
 - 结束给出总节省与失败清单
 - 同名文件优先保留模板生成的文件名；已有成品会在新副本完整写入后再替换。若目标会与源视频冲突、与队列中其它待压缩视频同名，或无法可靠判定，改用唯一后缀保存，绝不删除源视频或队列输入。
-  自定义目录使用临时文件与回滚名；相册通过 pending 条目写完后再替换旧成品。
+  自定义目录使用临时文件与回滚名；相册通过 pending 条目写完后再替换旧成品。自定义目录不可写时回退保存到相册，并在结果页/汇总页提示实际落点与原因。
 
 **性能**
 
@@ -105,7 +105,7 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 
 ```bash
 export ANDROID_HOME=/path/to/android-sdk
-./gradlew testDebugUnitTest     # 单元测试（70 个）
+./gradlew testDebugUnitTest     # 单元测试
 ./gradlew assembleDebug         # 调试包
 ./gradlew assembleRelease       # 发布包（需要签名配置，见下）
 ```
@@ -166,7 +166,7 @@ app/src/main/java/compress/joshattic/us/
 
 | 文档 | 内容 |
 |---|---|
-| [`docs/AUDIT-1.9.6-fixes.md`](docs/AUDIT-1.9.6-fixes.md) | 1.9.6 修复审计：逐条核对 1.9.5 问题、修复中新发现的问题、验证边界与真机清单 |
+| [`docs/AUDIT-1.9.6-fixes.md`](docs/AUDIT-1.9.6-fixes.md) | 1.9.6 修复审计：逐条核对 1.9.5 问题、修复中新发现的问题、复审后补丁、验证边界与真机清单 |
 | [`docs/AUDIT-1.8.0.md`](docs/AUDIT-1.8.0.md) | 历史：全量代码审计 + Android 16 / HyperOS 适配审计 |
 | [`docs/AUDIT-1.7.1.md`](docs/AUDIT-1.7.1.md) | 历史：首次全量审计（问题基线） |
 | [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) | 批量引擎与性能调优实现说明、真机验证清单 |
@@ -190,7 +190,7 @@ app/src/main/java/compress/joshattic/us/
 ./gradlew testDebugUnitTest
 ```
 
-新增的回归测试覆盖 UI 状态与目标大小换算、音频码率上限、批量模型及 MediaSaver pending 条目清理。批量引擎、SAF/MediaStore provider 行为与导出管线仍需设备验证（见审计报告）。
+新增的回归测试覆盖 UI 状态与目标大小换算、音频码率上限、批量模型与汇总重算、MediaSaver 相册保存/相对路径匹配、未保存成品保留与清理、导出令牌守卫与节省统计口径。批量引擎、SAF/MediaStore provider 行为与导出管线仍需设备验证（见审计报告）。
 
 ---
 
