@@ -23,6 +23,9 @@ object MediaSaver {
 
     private const val COPY_BUFFER_BYTES = 1024 * 1024
 
+    /** 目标名与源视频同名时的避让后缀。 */
+    private const val SUFFIX_COMPRESSED = "_compressed"
+
     /** User-picked destination via `CreateDocument`. */
     suspend fun copyToUri(context: Context, targetUri: Uri, file: File): String? =
         withContext(Dispatchers.IO) {
@@ -65,9 +68,11 @@ object MediaSaver {
             val tree = DocumentFile.fromTreeUri(context, treeUri)
             if (tree == null || !tree.canWrite()) return@withContext "Folder not writable"
 
-            // 目标名与源视频同名 → 该名字可能已经被源文件占用，不能覆盖。
+            // 目标名与源视频同名 → 该名字已经被源文件占用，绝不能覆盖。
+            // 加 `_compressed` 后缀（而不是时间戳），一眼能看出这是压缩产物；
+            // 该名字若也已存在，再退到 `_compressed_2`、`_3` …
             val safeName = if (sourceName != null && targetName.equals(sourceName, ignoreCase = true)) {
-                withTimestampSuffix(targetName)
+                uniqueName(tree, targetName, SUFFIX_COMPRESSED)
             } else {
                 targetName
             }
@@ -97,8 +102,8 @@ object MediaSaver {
             }
             if (!tmp.renameTo(safeName)) {
                 // 某些 provider 不支持 renameTo：不要先删旧成品。
-                // 退回同目录一个不冲突的新名字，至少两份都保留，用户可手动清理旧版本。
-                val fallbackName = withTimestampSuffix(safeName)
+                // 退回同目录一个不冲突的新名字（`_2`、`_3` …），两份都保留。
+                val fallbackName = uniqueName(tree, safeName, SUFFIX_COMPRESSED)
                 if (!tmp.renameTo(fallbackName)) {
                     runCatching { tmp.delete() }
                     return@withContext "Rename failed; existing output was preserved"
@@ -113,11 +118,24 @@ object MediaSaver {
         }
     }
 
-    /** `a.mp4` → `a_1733300000000.mp4`。用于避让同名文件。 */
-    private fun withTimestampSuffix(name: String): String {
+    /**
+     * 生成一个在同目录里不冲突的名字：`abc.mp4` + `_compressed`
+     * → `abc_compressed.mp4`；若已存在则 `abc_compressed_2.mp4`、`_3` …
+     *
+     * 比时间戳好认（用户能看出这是压缩产物），也不会因为连续两次导出
+     * 落在同一毫秒而产生重名。
+     */
+    private fun uniqueName(tree: DocumentFile, name: String, suffix: String): String {
         val stem = name.substringBeforeLast('.', name)
         val ext = if (name.contains('.')) ".${name.substringAfterLast('.')}" else ""
-        return "${stem}_${System.currentTimeMillis()}$ext"
+        var candidate = "$stem$suffix$ext"
+        var counter = 2
+        // 上限只是防御：正常情况一两次就命中空位。
+        while (counter < 1000 && tree.findFile(candidate) != null) {
+            candidate = "$stem${suffix}_$counter$ext"
+            counter++
+        }
+        return candidate
     }
 
     /** MediaStore (Movies/Compressor) on Android 10+, app-specific folder below that. */

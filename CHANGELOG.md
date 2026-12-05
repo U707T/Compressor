@@ -3,6 +3,15 @@
 All notable changes to this fork of Compressor are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.1] — 2026-12-05
+
+### Fixed
+
+- **同名避让后缀改成可读的 `_compressed`**：1.9.0 用了 epoch 毫秒
+  （`185体育_1796476385923.mp4`），一眼看不出是什么、也没法读。现在改成
+  `185体育_compressed.mp4`，已存在则 `_compressed_2`、`_3` …
+  保护逻辑不变：源视频仍然绝不会被覆盖。
+
 ## [1.9.0] — 2026-12-05
 
 ### Changed
