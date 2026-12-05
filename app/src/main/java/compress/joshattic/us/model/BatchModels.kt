@@ -45,6 +45,15 @@ data class BatchItem(
     val sourceName: String? = null,
     val sourceUriString: String? = null,
     /**
+     * 源视频对应的真实 MediaStore 行（照片选择器 URI 解析后的行）。
+     *
+     * 保存时优先用它判断源目录：photo picker 的 URI 查不到 `RELATIVE_PATH`，
+     * MediaSaver 会保守地认为「无法确认源位置」而永远改用唯一名。
+     */
+    val sourceOriginalUriString: String? = null,
+    /** 实际落盘名；与 [outputName] 不同说明因同名保护/静默改名用了唯一名。 */
+    val savedName: String? = null,
+    /**
      * 配置了自定义输出目录、但该目录不可写而回退保存到相册时的失败原因。
      *
      * 非空表示这一条**其实保存成功了**，只是落点与配置不同：汇总页必须如实说明

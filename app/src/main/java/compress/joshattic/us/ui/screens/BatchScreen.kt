@@ -437,6 +437,14 @@ private fun BatchSummaryContent(
     // 自定义目录不可写时成品会回退到相册；这些条目是 DONE，不属于「失败」，
     // 但落点与汇总页文案必须如实反映（Y1）。
     val galleryFallbacks = state.batchItems.galleryFallbackSaves()
+    // 实际落盘名与模板名不同的成品：同名保护用了唯一后缀，需要告诉用户
+    // 为什么相册里出现了 _2/_3 副本（N2）。
+    val renamedSaves = state.batchItems.filter { item ->
+        item.status == BatchItemStatus.DONE &&
+            item.savedName != null &&
+            item.outputName != null &&
+            item.savedName != item.outputName
+    }
 
     Column(
         modifier = Modifier
@@ -598,6 +606,32 @@ private fun BatchSummaryContent(
                             text = "${item.displayName}: ${item.saveFallbackReason}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+        }
+
+        if (renamedSaves.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = stringResource(R.string.batch_unique_names_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    renamedSaves.forEach { item ->
+                        Text(
+                            text = "${item.sourceName ?: item.displayName} → ${item.savedName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }

@@ -493,6 +493,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     errorLog = null,
                     saveSuccess = false,
                     saveFallbackReason = null,
+                    savedAsName = null,
                     outputOverwroteSource = false,
                     saveError = null,
                     isSaving = false,
@@ -1505,6 +1506,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 errorLog = null,
                 saveSuccess = false,
                 saveFallbackReason = null,
+                savedAsName = null,
                 outputOverwroteSource = false,
                 isSaving = false,
                 isOriginalDeleted = false,
@@ -1599,6 +1601,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         progress = 0f,
                         saveSuccess = false,
                         saveFallbackReason = null,
+                        savedAsName = null,
                         outputOverwroteSource = false,
                         saveError = null,
                         isSaving = false,
@@ -1748,7 +1751,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                             pendingOutputPath = recoverablePath,
                             outputName = failedOutputName.takeIf { recoverablePath != null },
                             sourceName = failedState.originalName,
-                            sourceUriString = failedState.selectedUri?.toString()
+                            sourceUriString = failedState.selectedUri?.toString(),
+                            sourceOriginalUriString = failedState.originalMediaUri?.toString()
                         )
                     }
                     continue
@@ -1769,7 +1773,12 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         pendingOutputPath = tempPath
                     )
                 }
-                val sourceUri = _uiState.value.selectedUri
+                val selectedUri = _uiState.value.selectedUri
+                val originalMediaUri = _uiState.value.originalMediaUri
+                // 照片选择器 URI 解析不出源目录，MediaSaver 会保守地永久改用唯一名；
+                // 优先传解析出的真实 MediaStore 行，才能正确判断「同名目标是否就是源」
+                // 并恢复按原名替换旧成品（N2）。
+                val saveSourceUri = originalMediaUri ?: selectedUri
                 val outputFile = tempPath?.let(::File)
                 // Every queued video is a potential input in the destination
                 // folder; replacing a later item's file would destroy data.
@@ -1777,7 +1786,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 val saveResult = if (outputFile == null) {
                     MediaSaver.SaveResult(getApplication<Application>().getString(R.string.error_file_lost))
                 } else {
-                    persistBatchOutput(context, outputFile, outputName, sourceName, sourceUri, protectedSourceNames)
+                    persistBatchOutput(context, outputFile, outputName, sourceName, saveSourceUri, protectedSourceNames)
                 }
                 saveResult.savedName?.let { batchOutputNames.add(it.lowercase(Locale.US)) }
                 val saveError = saveResult.error
@@ -1793,11 +1802,13 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         status = if (saveError == null) BatchItemStatus.DONE else BatchItemStatus.FAILED,
                         error = describeSaveError(saveResult),
                         saveFallbackReason = if (saveError == null) saveResult.fallbackReason else null,
+                        savedName = if (saveError == null) saveResult.savedName else null,
                         resultSize = resultSize,
                         pendingOutputPath = recoverablePath,
                         outputName = outputName,
                         sourceName = sourceName,
-                        sourceUriString = sourceUri?.toString()
+                        sourceUriString = selectedUri?.toString(),
+                        sourceOriginalUriString = originalMediaUri?.toString()
                     )
                 }
                 // Only drop the temp file when it is safely persisted; failed output
@@ -2146,6 +2157,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 compressedUri = null,
                 saveSuccess = false,
                 saveFallbackReason = null,
+                savedAsName = null,
                 outputOverwroteSource = false,
                 isSaving = false,
                 warnings = plan.warnings + additionalWarnings
@@ -2858,6 +2870,18 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     /**
+     * URI that MediaSaver should use to reason about the source.
+     *
+     * Prefer the real MediaStore row resolved during selection: photo-picker URIs
+     * cannot report `RELATIVE_PATH`, so MediaSaver conservatively treats a same-name
+     * destination as "might be the source" and saves every re-compression under a
+     * new `_2`/`_3` name instead of replacing the previous output (N2). Falls back
+     * to the selected URI for file/SAF sources that have no MediaStore row.
+     */
+    internal fun saveSourceUri(state: CompressorUiState): Uri? =
+        state.originalMediaUri ?: state.selectedUri
+
+    /**
      * Retries a batch item whose encode succeeded but whose save failed.
      *
      * Uses the name/source captured at save time, not the mutable single-item
@@ -2886,7 +2910,12 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             it.copy(status = BatchItemStatus.SAVING, error = null)
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val sourceUri = item.sourceUriString?.let(Uri::parse) ?: item.uri
+            // Prefer the resolved MediaStore row over the picker URI (N2); the
+            // picker URI has no RELATIVE_PATH, so MediaSaver would keep choosing a
+            // unique name instead of replacing the previous output.
+            val sourceUri = item.sourceOriginalUriString?.let(Uri::parse)
+                ?: item.sourceUriString?.let(Uri::parse)
+                ?: item.uri
             val saveResult = persistOutput(
                 context, file, name, item.sourceName, sourceUri,
                 treeUri = _uiState.value.customOutputTreeUri,
@@ -2899,6 +2928,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     status = if (saveResult.isSuccess) BatchItemStatus.DONE else BatchItemStatus.FAILED,
                     error = describeSaveError(saveResult),
                     saveFallbackReason = if (saveResult.isSuccess) saveResult.fallbackReason else null,
+                    savedName = if (saveResult.isSuccess) saveResult.savedName else null,
                     pendingOutputPath = if (saveResult.isSuccess) null else {
                         preserveUnsavedOutput(file, name)?.absolutePath ?: path
                     }
@@ -2926,17 +2956,25 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         if (currentState.isSaving) return
         val compressedUri = currentState.compressedUri ?: return
 
-        _uiState.update { it.copy(isSaving = true, saveError = null, saveFallbackReason = null) }
+        _uiState.update {
+            it.copy(
+                isSaving = true,
+                saveError = null,
+                saveFallbackReason = null,
+                savedAsName = null
+            )
+        }
 
         viewModelScope.launch {
             val path = compressedUri.path
             val file = if (path != null) File(path) else null
+            val requestedName = compressedOutputFileName(currentState)
             val result = if (file == null || !file.exists()) {
                 MediaSaver.SaveResult(
                     getApplication<Application>().getString(R.string.error_file_lost)
                 )
             } else {
-                block(file, compressedOutputFileName(currentState))
+                block(file, requestedName)
             }
             // A failed save must not look like a failed compression: the finished
             // file is still in the cache and the user can retry or share it.
@@ -2948,6 +2986,13 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     // Only report the fallback when the save actually succeeded;
                     // otherwise saveError already carries both failure reasons.
                     saveFallbackReason = if (result.isSuccess) result.fallbackReason else null,
+                    // 实际落盘名与模板名不同（同名保护/唯一后缀）时提示用户，
+                    // 避免在相册里看到 _2/_3 副本却不知道原因（N2）。
+                    savedAsName = if (result.isSuccess) {
+                        result.savedName?.takeIf { it != requestedName }
+                    } else {
+                        null
+                    },
                     saveError = describeSaveError(result)?.let { message ->
                         getApplication<Application>().getString(R.string.error_save_failed, message)
                     }
@@ -2964,7 +3009,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     private fun saveToCustomTree(context: Context, treeUri: Uri) {
         val currentState = _uiState.value
         val sourceName = currentState.originalName
-        val sourceUri = currentState.selectedUri
+        val sourceUri = saveSourceUri(currentState)
         // Explicit tree (not the persisted pref) so a just-changed output folder is
         // honoured on the first save; an unwritable folder still falls back to the
         // gallery and reports that in the result.
@@ -2980,7 +3025,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         // 相册路径同样按原名覆盖：先查同名条目再原地重写，不再生成「名称 (1).mp4」。
         val currentState = _uiState.value
         val sourceName = currentState.originalName
-        val sourceUri = currentState.selectedUri
+        val sourceUri = saveSourceUri(currentState)
         runSave { file, name ->
             persistOutput(
                 context, file, name, sourceName, sourceUri,

@@ -52,6 +52,28 @@ class CompressorViewModelTest {
     }
 
     @Test
+    fun savePrefersResolvedMediaStoreRowOverPickerUri() {
+        // N2 回归：照片选择器 URI 查不到 RELATIVE_PATH，必须优先把解析出的真实
+        // MediaStore 行交给 MediaSaver，否则同名成品会永远另存为 _2/_3。
+        val pickerUri = android.net.Uri.parse(
+            "content://com.android.providers.media.photopicker/media/1000000001"
+        )
+        val mediaStoreUri = android.net.Uri.parse("content://media/external/video/media/42")
+
+        assertEquals(
+            mediaStoreUri,
+            viewModel.saveSourceUri(
+                CompressorUiState(selectedUri = pickerUri, originalMediaUri = mediaStoreUri)
+            )
+        )
+        assertEquals(
+            "解析不到 MediaStore 行时退回当前选择",
+            pickerUri,
+            viewModel.saveSourceUri(CompressorUiState(selectedUri = pickerUri))
+        )
+    }
+
+    @Test
     fun saveErrorMentionsCustomFolderWhenTheFallbackAlsoFailed() {
         // Y1：自定义目录不可写 + 相册也失败时，不能只显示相册的错误原因。
         assertNull(viewModel.describeSaveError(MediaSaver.SaveResult(error = "No output stream")))

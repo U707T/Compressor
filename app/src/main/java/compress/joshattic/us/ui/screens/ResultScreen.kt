@@ -295,6 +295,18 @@ fun ResultScreen(
             )
         }
 
+        // 同名保护/唯一后缀导致实际落盘名与模板名不同：告诉用户在相册里找哪个名字（N2）。
+        val savedAsName = state.savedAsName
+        if (state.saveSuccess && savedAsName != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = stringResource(R.string.saved_as_unique_name, savedAsName),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
         // 输出可能按原名覆盖了源视频本身（自定义目录 + 文件名模板不含额外后缀）。
         // 这种情况下「删除原视频」删的就是刚存好的成品，必须隐藏按钮。
         val outputReplacedSource = state.outputOverwroteSource

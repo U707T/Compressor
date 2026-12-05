@@ -73,6 +73,7 @@
     <string name="error_busy_saving">成品仍在保存，请等待保存完成后再选择新视频。</string>
     <string name="save_error_banner">尚未保存：%1$s</string>
     <string name="save_fallback_to_gallery">自定义目录不可写（%1$s），已改为保存到 Movies/Compressor。</string>
+    <string name="saved_as_unique_name">已另存为 %1$s（使用唯一名称，不覆盖源视频）。</string>
     <string name="error_prefix">错误：%1$s</string>
     <string name="select_video">选择要压缩的视频</string>
     <string name="add_video_desc">添加视频</string>
@@ -330,6 +331,7 @@
     <string name="batch_saved_to_gallery_fallback">自定义目录 %1$s 不可写，成品已保存到 Movies/Compressor</string>
     <string name="batch_saved_to_mixed">已保存到 %1$s，其中 %2$d 个成品因自定义目录不可写改存到 Movies/Compressor</string>
     <string name="batch_fallback_title">自定义目录不可写，以下成品已改存到 Movies/Compressor</string>
+    <string name="batch_unique_names_title">以下成品按唯一名称保存，避免覆盖源视频</string>
     <string name="batch_remove_item">从队列移除</string>
     <string name="batch_add_more">继续添加视频</string>
     <string name="batch_retry_save">重试保存</string>

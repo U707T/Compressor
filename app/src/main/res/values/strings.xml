@@ -79,6 +79,7 @@
     <string name="error_output_folder">Could not keep access to that folder. Choose another output folder.</string>
     <string name="save_error_banner">Not saved yet: %1$s</string>
     <string name="save_fallback_to_gallery">Custom folder was not writable (%1$s). Saved to Movies/Compressor instead.</string>
+    <string name="saved_as_unique_name">Saved as %1$s (unique name, so the source video is not overwritten).</string>
     <string name="error_prefix">Error: %1$s</string>
     <string name="select_video">Select a video to compress</string>
     <string name="add_video_desc">Add Video</string>
@@ -357,6 +358,7 @@
     <string name="batch_saved_to_gallery_fallback">Custom folder %1$s was not writable — saved to Movies/Compressor</string>
     <string name="batch_saved_to_mixed">Saved to %1$s, but %2$d video(s) went to Movies/Compressor because the custom folder was not writable</string>
     <string name="batch_fallback_title">Custom folder not writable — these were saved to Movies/Compressor instead</string>
+    <string name="batch_unique_names_title">Saved under unique names so source videos are not overwritten</string>
     <string name="batch_remove_item">Remove from queue</string>
     <string name="batch_add_more">Add more videos</string>
     <string name="batch_retry_save">Retry save</string>

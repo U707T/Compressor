@@ -53,6 +53,12 @@ data class CompressorUiState(
      * 保存成功但该字段非空时，结果页必须显示实际落点，不能只用「已保存」。
      */
     val saveFallbackReason: String? = null,
+    /**
+     * 保存成功但实际落盘名与模板名不同（例如为保护源视频使用了唯一名）。
+     *
+     * 仅在与期望名不同时非空，用于结果页提示「已另存为 xxx」。
+     */
+    val savedAsName: String? = null,
     val saveError: String? = null,
     val isSaving: Boolean = false,
     val isOriginalDeleted: Boolean = false,
