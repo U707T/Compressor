@@ -62,7 +62,7 @@ class MediaSaverTest {
         assertFalse(result.isSuccess)
         assertEquals("No output stream", result.error)
         assertTrue(source.exists())
-        org.mockito.kotlin.verify(resolver).delete(eq(pending), any(), any())
+        org.mockito.kotlin.verify(resolver).delete(eq(pending), anyOrNull(), anyOrNull())
         source.delete()
     }
 }
