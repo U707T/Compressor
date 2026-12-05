@@ -3,6 +3,21 @@
 All notable changes to this fork of Compressor are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.5] — 2026-12-05
+
+### Fixed
+
+- **部分视频压完没有声音（随机出现）**。三个来源，逐个堵住：
+  1. **探测失败被当成「没有音轨」**。`probeTracks` 抛异常时返回全 null 的探测结果，
+     `hasAudio` 因此为 false，导出直接 `setRemoveAudio(true)`。现在区分「探测成功且确实
+     没有音轨」与「探测失败」：后者一律按有音频处理，交给 Media3 自己判断。
+  2. **探测失败的结果还会被缓存**，导致这条视频重试也永远「没有音轨」。失败结果不再入缓存。
+  3. **`setAudioMimeType` 只在非 passthrough 时设置**。一旦 passthrough 判定与实际源不符
+     （探测偏差、非 AAC 源被误判），音频就会被静默丢弃 —— 成品能播但没声音。现在只要这条
+     导出应当带音频就显式声明输出音频 MIME。
+- **导出完成后自检音频**：源有音轨、成品却没有时，自动强制编码音频重试一次（只重试一次），
+  并给出提示，而不是让用户自己去发现没声音。
+
 ## [1.9.4] — 2026-12-05
 
 ### Fixed

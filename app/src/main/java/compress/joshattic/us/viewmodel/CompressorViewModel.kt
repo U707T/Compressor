@@ -108,9 +108,24 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         val video: VideoTrackInfo?,
         val audioMime: String?,
         val audioBitrate: Int,
-        val aacProfile: Int
+        val aacProfile: Int,
+        /**
+         * 探测本身是否成功（能打开并遍历轨道）。
+         *
+         * 与「成功探测、但没有音轨」是两件事：前者说明我们**不知道**有没有音频，
+         * 此时绝不能据此移除音频，否则偶发的探测失败会让成品莫名其妙没声音。
+         */
+        val probeSucceeded: Boolean = true
     ) {
         val hasAudio: Boolean get() = audioMime != null
+
+        /**
+         * 是否应当把音频带进导出。
+         *
+         * 只有在**确定没有音轨**时才返回 false；探测失败一律按「有音频」处理，
+         * 让 Media3 自己去处理 —— 它读不到音轨时会直接忽略，不会让视频出错。
+         */
+        val shouldCarryAudio: Boolean get() = audioMime != null || !probeSucceeded
     }
 
     companion object {
@@ -282,7 +297,11 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         withContext(Dispatchers.IO) {
             synchronized(probeCache) { probeCache[uri] } ?: run {
                 val fresh = probeTracks(context, uri)
-                synchronized(probeCache) { probeCache[uri] = fresh }
+                // 探测失败的结果不缓存：一次偶发的 IO 失败不该永久毒化这条视频，
+                // 否则重试或再压一次仍然会「没有音轨」。
+                if (fresh.probeSucceeded) {
+                    synchronized(probeCache) { probeCache[uri] = fresh }
+                }
                 fresh
             }
         }
@@ -1809,7 +1828,11 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
          * audio passthrough. Used when the normal pipeline hits a runtime error.
          */
         safeMode: Boolean = false,
-        allowSafeModeRetry: Boolean = true
+        allowSafeModeRetry: Boolean = true,
+        /**
+         * 已经因为「成品丢音频」重试过一次。防止音轨确实无法编码时无限重试。
+         */
+        allowAudioRetry: Boolean = false
     ): Job = viewModelScope.launch(Dispatchers.Main) {
         val done = completion ?: CompletableDeferred()
         pendingCompletion = done
@@ -1871,16 +1894,22 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
 
         val audioPassthrough = aacCompatible &&
             !currentState.removeAudio &&
+            // 音频自检失败后的重试：强制走编码路径，不再依赖 passthrough。
+            // passthrough 一旦判定偏差就会静默丢音频，重试必须绕开它。
+            !allowAudioRetry &&
             if (safeMode) {
-                // Skip the audio pipeline entirely; the volume setting is sacrificed
-                // to get a working export.
+                // 兼容模式：放弃音量处理，但**音频本身必须保留**。
+                // 旧注释写的是 "Skip the audio pipeline entirely"，实现上却只是走
+                // 直通（不跑 VolumeAudioProcessor），并没有移除音轨；保留直通即可。
                 true
             } else {
                 currentState.audioVolume == 1f &&
                     (currentState.audioBitrate == 0 || currentState.audioBitrate == sourceAudioBitrate)
             }
 
-        val shouldIncludeAudio = !currentState.removeAudio && probe.hasAudio
+        // 探测失败不等于没有音轨：probe.shouldCarryAudio 在「确实无音轨」时才为
+        // false，探测异常时按有音频处理，避免偶发失败让成品静默丢声。
+        val shouldIncludeAudio = !currentState.removeAudio && probe.shouldCarryAudio
 
         // Safe mode deliberately drops every optional hint.
         val tuning = if (safeMode) EncoderTuning(useForegroundService = true) else resolveTuning(currentState, plan)
@@ -1973,7 +2002,11 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             .setVideoMimeType(videoMimeType)
             .setMaxDelayBetweenMuxerSamplesMs(30_000)
             .apply {
-                if (!audioPassthrough) {
+                // 只要这条导出应当带音频，就显式声明输出音频 MIME。
+                // 旧实现只在「非 passthrough」时设置，一旦 passthrough 判定与实际
+                // 源不符（探测偏差、非 AAC 源被误判成可直通），音频就会被静默丢掉，
+                // 成品能播但没有声音 —— 这正是「有些视频丢声」的来源。
+                if (shouldIncludeAudio) {
                     setAudioMimeType(MimeTypes.AUDIO_AAC)
                 }
             }
@@ -1988,6 +2021,26 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                      if (savedBytes > 0) {
                          newTotal += savedBytes
                          prefs.edit { putLong("total_saved_bytes", newTotal) }
+                     }
+
+                     // 兜底自检：源视频明明有音轨，成品却没有 —— 说明这条导出的音频
+                     // 被某条分支静默丢弃了（探测偏差 / passthrough 误判 / OEM 编码器）。
+                     // 与其交给用户发现「怎么没声音」，不如在这里重试一次强制编码音频。
+                     if (shouldIncludeAudio && !allowAudioRetry && !outputHasAudio(context, outputFile)) {
+                         activeTransformer = null
+                         _uiState.update { it.copy(isCompressing = false) }
+                         startCompression(
+                             context = context,
+                             forcedOutputMimeType = videoMimeType,
+                             additionalWarnings = additionalWarnings +
+                                 getApplication<Application>().getString(R.string.warning_audio_retry),
+                             allowHevcMuxerFallback = allowHevcMuxerFallback,
+                             completion = done,
+                             safeMode = safeMode,
+                             allowSafeModeRetry = allowSafeModeRetry,
+                             allowAudioRetry = true
+                         )
+                         return
                      }
 
                      _uiState.update { 
@@ -2186,8 +2239,31 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun probeTracks(context: Context, uri: Uri): TrackProbe {
+    /**
+     * 成品里到底有没有音频轨。
+     *
+     * 用于导出完成后的自检：`MediaExtractor` 打不开或抛异常时返回 **true**
+     * （按「有音频」处理），宁可少重试一次，也不要因为自检本身失败而误判、
+     * 让用户白等一次完整重编码。
+     */
+    private fun outputHasAudio(context: Context, file: File): Boolean {
+        if (!file.exists() || file.length() <= 0L) return true
         val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            (0 until extractor.trackCount).any { index ->
+                extractor.getTrackFormat(index)
+                    .getString(MediaFormat.KEY_MIME)
+                    ?.startsWith("audio/") == true
+            }
+        } catch (e: Exception) {
+            true
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun probeTracks(context: Context, uri: Uri): TrackProbe {        val extractor = MediaExtractor()
         try {
             extractor.setDataSource(context, uri, null)
             var video: VideoTrackInfo? = null
@@ -2225,13 +2301,14 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 if (video != null && audioMime != null) break
             }
-            return TrackProbe(video, audioMime, audioBitrate, aacProfile)
+            return TrackProbe(video, audioMime, audioBitrate, aacProfile, probeSucceeded = true)
         } catch (e: Exception) {
             e.printStackTrace()
         } finally {
             extractor.release()
         }
-        return TrackProbe(null, null, 0, -1)
+        // 探测失败：不能当成「没有音轨」，否则成品会静默丢声。
+        return TrackProbe(null, null, 0, -1, probeSucceeded = false)
     }
 
     private fun buildCompressionPlan(probe: TrackProbe, state: CompressorUiState): CompressionPlan {
