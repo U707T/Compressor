@@ -38,6 +38,8 @@ object MediaSaver {
      * @param error null means success; otherwise a human-readable failure reason.
      * @param overwroteSource true only when this operation actually replaced the selected source.
      * @param savedName the name the destination actually accepted (may differ from the requested one).
+     * @param replacedBytes bytes of an existing output that this save removed; null when
+     *   nothing was replaced or the size could not be determined. Used for savings accounting.
      * @param fallbackReason set by the caller when the configured custom folder was
      *   unwritable and the file was saved to the gallery instead. Non-null on a
      *   successful result means "saved, but not where the user configured".
@@ -46,6 +48,7 @@ object MediaSaver {
         val error: String? = null,
         val overwroteSource: Boolean = false,
         val savedName: String? = null,
+        val replacedBytes: Long? = null,
         val fallbackReason: String? = null
     ) {
         val isSuccess: Boolean get() = error == null
@@ -105,6 +108,9 @@ object MediaSaver {
             // provider cannot identify file identity, a same-name target remains
             // ambiguous. Preserve it rather than attempting replacement.
             val existing = tree.findFile(targetName)?.takeIf { it.isFile }
+            // Size of the output this save may replace. Only reported when the old
+            // file was actually removed, so savings accounting stays truthful (L3).
+            val existingSize = existing?.length()?.takeIf { it > 0L }
             val protectAmbiguousMatch = sameName && existing != null && sourceUri?.scheme != "file" &&
                 !sourceInTree && sourceDir != null && treeDir != null
             // Another queued video may live in this output folder; replacing it
@@ -171,8 +177,13 @@ object MediaSaver {
             val stagedOld = tree.findFile(rollbackName)
             val installed = tmp.renameTo(targetName) && tree.findFile(targetName)?.isFile == true
             if (installed) {
-                stagedOld?.let { runCatching { it.delete() } }
-                return@withContext SaveResult(savedName = targetName)
+                val removedOld = stagedOld?.let {
+                    runCatching { it.delete() }.getOrDefault(false)
+                } ?: true
+                return@withContext SaveResult(
+                    savedName = targetName,
+                    replacedBytes = if (removedOld) existingSize else null
+                )
             }
 
             // Roll back the previous file if the replacement could not be named.
@@ -243,8 +254,18 @@ object MediaSaver {
             } else {
                 targetName
             }
+            // Only the old file that copyToLegacyMovies actually replaces counts.
+            val existingTarget = File(legacyDir, safeName)
+            val replacedBytes = existingTarget
+                .takeIf { it.exists() }
+                ?.length()
+                ?.takeIf { it > 0L }
             val error = copyToLegacyMovies(context, file, safeName)
-            return@withContext SaveResult(error = error, savedName = if (error == null) safeName else null)
+            return@withContext SaveResult(
+                error = error,
+                savedName = if (error == null) safeName else null,
+                replacedBytes = if (error == null) replacedBytes else null
+            )
         }
 
         val relativePath = Environment.DIRECTORY_MOVIES + "/Compressor"
@@ -277,6 +298,7 @@ object MediaSaver {
             file = file,
             targetName = nameToWrite,
             replace = entryToReplace,
+            replacedBytes = entryToReplace?.let { queryEntrySize(context, it) },
             finalName = if (entryToReplace != null) targetName else nameToWrite
         )
     }
@@ -289,11 +311,13 @@ object MediaSaver {
         file: File,
         targetName: String,
         replace: Uri?,
-        finalName: String
+        finalName: String,
+        replacedBytes: Long? = null
     ): SaveResult {
         var itemUri: Uri? = null
         var stagedOldUri: Uri? = null
         var stagedOldName: String? = null
+        var reclaimedOldBytes: Long? = null
         try {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, targetName)
@@ -356,9 +380,11 @@ object MediaSaver {
                     )
                     throw IllegalStateException("Could not publish new gallery output")
                 }
-                context.contentResolver.delete(replace, null, null)
+                val removedRows = context.contentResolver.delete(replace, null, null)
                 stagedOldUri = null
                 stagedOldName = null
+                // The old output's bytes only count as reclaimed when the delete succeeded.
+                reclaimedOldBytes = if (removedRows > 0) replacedBytes else null
             } else {
                 if (finalName != targetName) {
                     val rename = ContentValues().apply {
@@ -374,7 +400,7 @@ object MediaSaver {
                 val published = context.contentResolver.update(newUri, done, null, null)
                 if (published <= 0) throw IllegalStateException("Could not publish new gallery output")
             }
-            return SaveResult(savedName = finalName)
+            return SaveResult(savedName = finalName, replacedBytes = reclaimedOldBytes)
         } catch (e: Exception) {
             // Never leave a half-written pending row behind. If the old output
             // was staged, restore its original display name before returning.
@@ -510,6 +536,26 @@ object MediaSaver {
                 } else {
                     null
                 }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Returns the size of one MediaStore row, or null when it cannot be determined. */
+    private fun queryEntrySize(context: Context, uri: Uri): Long? {
+        return try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return null
+                val index = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                if (index == -1 || cursor.isNull(index)) null
+                else cursor.getLong(index).takeIf { it > 0L }
             }
         } catch (_: Exception) {
             null

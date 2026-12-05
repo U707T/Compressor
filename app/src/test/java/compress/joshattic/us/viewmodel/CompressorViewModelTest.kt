@@ -52,6 +52,33 @@ class CompressorViewModelTest {
     }
 
     @Test
+    fun savingsDeltaOnlyCountsConfirmedSaveAndReplacedOutputDelta() {
+        // L3 回归：新成品按源大小计；覆盖同名旧成品只计「旧成品 → 新成品」差值，
+        // 避免同一源视频每重压一次就把源→成品的节省重复累加。
+        assertEquals(60L, savingsDeltaFor(originalBytes = 100L, resultBytes = 40L, replacedBytes = null))
+        assertEquals(40L, savingsDeltaFor(originalBytes = 100L, resultBytes = 40L, replacedBytes = 80L))
+        assertEquals(0L, savingsDeltaFor(originalBytes = 100L, resultBytes = 120L, replacedBytes = null))
+        assertEquals(0L, savingsDeltaFor(originalBytes = 100L, resultBytes = 90L, replacedBytes = 40L))
+        assertEquals(0L, savingsDeltaFor(originalBytes = 100L, resultBytes = 0L, replacedBytes = null))
+        // 源大小未知但知道被删旧成品大小时，以旧成品为基线。
+        assertEquals(40L, savingsDeltaFor(originalBytes = 0L, resultBytes = 40L, replacedBytes = 80L))
+    }
+
+    @Test
+    fun recordSavedBytesUpdatesUiStateAndPreferences() {
+        val before = viewModel.uiState.value.totalSavedBytes
+
+        viewModel.recordSavedBytes(originalBytes = 100L, resultBytes = 40L, replacedBytes = null)
+        assertEquals(before + 60L, viewModel.uiState.value.totalSavedBytes)
+        val prefs = application.getSharedPreferences("compressor_prefs", android.content.Context.MODE_PRIVATE)
+        assertEquals(before + 60L, prefs.getLong("total_saved_bytes", 0L))
+
+        // 成品比基线大（压完反而更大）时不计入节省。
+        viewModel.recordSavedBytes(originalBytes = 100L, resultBytes = 120L, replacedBytes = null)
+        assertEquals(before + 60L, viewModel.uiState.value.totalSavedBytes)
+    }
+
+    @Test
     fun savePrefersResolvedMediaStoreRowOverPickerUri() {
         // N2 回归：照片选择器 URI 查不到 RELATIVE_PATH，必须优先把解析出的真实
         // MediaStore 行交给 MediaSaver，否则同名成品会永远另存为 _2/_3。

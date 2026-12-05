@@ -1797,6 +1797,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 val selectedUri = _uiState.value.selectedUri
                 val originalMediaUri = _uiState.value.originalMediaUri
+                val sourceOriginalSize = _uiState.value.originalSize
                 // 照片选择器 URI 解析不出源目录，MediaSaver 会保守地永久改用唯一名；
                 // 优先传解析出的真实 MediaStore 行，才能正确判断「同名目标是否就是源」
                 // 并恢复按原名替换旧成品（N2）。
@@ -1831,6 +1832,14 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         sourceName = sourceName,
                         sourceUriString = selectedUri?.toString(),
                         sourceOriginalUriString = originalMediaUri?.toString()
+                    )
+                }
+                // 只有真正落盘成功才累计节省；同名替换只计与被删旧成品的差值（L3）。
+                if (saveError == null) {
+                    recordSavedBytes(
+                        originalBytes = sourceOriginalSize,
+                        resultBytes = resultSize,
+                        replacedBytes = saveResult.replacedBytes
                     )
                 }
                 // Only drop the temp file when it is safely persisted; failed output
@@ -2329,13 +2338,9 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                      // A cancelled export must not publish its result into the UI.
                      if (!isCurrentExport(token, done)) return
                      val finalSize = outputFile.length()
-                     val savedBytes = currentState.originalSize - finalSize
-                     var newTotal = _uiState.value.totalSavedBytes
-                     
-                     if (savedBytes > 0) {
-                         newTotal += savedBytes
-                         prefs.edit { putLong("total_saved_bytes", newTotal) }
-                     }
+
+                     // 节省统计不在这里累加：此时成品还没保存，失败或被同名替换时
+                     // 会计入并不存在的空间。改在保存成功后按实际落点累计（L3）。
 
                      // 兜底自检：源视频明明有音轨，成品却没有 —— 说明这条导出的音频
                      // 被某条分支静默丢弃了（探测偏差 / passthrough 误判 / OEM 编码器）。
@@ -2363,8 +2368,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                              isCompressing = false, 
                              progress = 1f, 
                              compressedUri = Uri.fromFile(outputFile),
-                             compressedSize = finalSize,
-                             totalSavedBytes = newTotal
+                             compressedSize = finalSize
                          ) 
                      }
                      stopSingleExportProtection()
@@ -2883,6 +2887,24 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         state.originalMediaUri ?: state.selectedUri
 
     /**
+     * Credits storage saved by one save that actually completed.
+     *
+     * Callers only invoke this after a confirmed save; [replacedBytes] is the size
+     * of an old output that was removed by this save, so a same-name replacement
+     * only credits the difference and cannot count the same source twice (L3).
+     */
+    internal fun recordSavedBytes(originalBytes: Long, resultBytes: Long, replacedBytes: Long? = null) {
+        val delta = savingsDeltaFor(originalBytes, resultBytes, replacedBytes)
+        if (delta <= 0L) return
+        var newTotal = 0L
+        _uiState.update { state ->
+            newTotal = state.totalSavedBytes + delta
+            state.copy(totalSavedBytes = newTotal)
+        }
+        prefs.edit { putLong("total_saved_bytes", newTotal) }
+    }
+
+    /**
      * Retries a batch item whose encode succeeded but whose save failed.
      *
      * Uses the name/source captured at save time, not the mutable single-item
@@ -2924,6 +2946,14 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             )
             if (saveResult.isSuccess) runCatching { file.delete() }
             saveResult.savedName?.let { batchOutputNames.add(it.lowercase(Locale.US)) }
+            // 重试保存成功才计入节省；被替换的旧成品大小已在 SaveResult 里（L3）。
+            if (saveResult.isSuccess) {
+                recordSavedBytes(
+                    originalBytes = item.originalSize,
+                    resultBytes = item.resultSize,
+                    replacedBytes = saveResult.replacedBytes
+                )
+            }
             updateBatchItem(index, generation) {
                 it.copy(
                     status = if (saveResult.isSuccess) BatchItemStatus.DONE else BatchItemStatus.FAILED,
@@ -2993,6 +3023,15 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 null
             }
             val recoverableUri = preservedPath?.let { Uri.fromFile(File(it)) }
+            // 节省统计只在保存成功后累计（失败/覆盖不再虚增）；被替换的旧成品
+            // 大小由 MediaSaver 带回，只计差值（L3）。
+            if (result.isSuccess && file != null) {
+                recordSavedBytes(
+                    originalBytes = currentState.originalSize,
+                    resultBytes = file.length(),
+                    replacedBytes = result.replacedBytes
+                )
+            }
             // A failed save must not look like a failed compression: the finished
             // file is still available and the user can retry or share it.
             _uiState.update {
@@ -3052,4 +3091,21 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             )
         }
     }
+}
+
+/**
+ * Bytes newly reclaimed by one successful save.
+ *
+ * When the destination replaced an existing output, only the difference to that
+ * old file counts: the source→output saving was already credited when the old
+ * output was first saved, and counting it again would inflate the total on every
+ * re-compress of the same video. Never negative, and nothing is credited when the
+ * output is larger than the baseline.
+ */
+internal fun savingsDeltaFor(originalBytes: Long, resultBytes: Long, replacedBytes: Long?): Long {
+    if (resultBytes <= 0L) return 0L
+    val replaced = replacedBytes?.takeIf { it > 0L }
+    val baseline = replaced ?: originalBytes
+    if (baseline <= 0L) return 0L
+    return (baseline - resultBytes).coerceAtLeast(0L)
 }

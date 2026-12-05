@@ -97,6 +97,7 @@ class MediaSaverTest {
             "source.mp4",
             inserted.single().getAsString(MediaStore.Video.Media.DISPLAY_NAME)
         )
+        assertEquals("被替换旧成品的大小应带回给统计逻辑", 500L, result.replacedBytes)
         source.delete()
     }
 
@@ -126,6 +127,7 @@ class MediaSaverTest {
             "source_2.mp4",
             inserted.single().getAsString(MediaStore.Video.Media.DISPLAY_NAME)
         )
+        assertEquals("没有替换旧成品时不应报告释放字节", null, result.replacedBytes)
         source.delete()
     }
 
@@ -151,9 +153,11 @@ class MediaSaverTest {
         val resolver = mock<ContentResolver>()
         val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val pendingUri = collection.buildUpon().appendPath("900").build()
+        val existingUri = collection.buildUpon().appendPath("77").build()
 
         whenever(resolver.query(any(), any(), any(), any(), any())).thenAnswer { invocation ->
             val queriedUri = invocation.arguments[0] as Uri
+            val projection = invocation.arguments[1] as? Array<*>
             val selection = invocation.arguments[2] as? String
             val selectionArgs = invocation.arguments[3] as? Array<*>
             when {
@@ -162,6 +166,11 @@ class MediaSaverTest {
                         addRow(arrayOf<Any?>(path))
                     }
                 }
+                // 旧成品大小查询（L3 replacedBytes）
+                queriedUri == existingUri && projection?.contains(MediaStore.MediaColumns.SIZE) == true ->
+                    MatrixCursor(arrayOf(MediaStore.MediaColumns.SIZE)).apply {
+                        addRow(arrayOf<Any?>(500L))
+                    }
                 selection == null -> null
                 selection.contains(MediaStore.Video.Media.DISPLAY_NAME) -> {
                     val displayName = if (selection.contains(MediaStore.Video.Media.RELATIVE_PATH)) {
