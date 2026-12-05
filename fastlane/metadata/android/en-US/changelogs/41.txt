@@ -1,0 +1,4 @@
+Compressor 1.9.5 fixes exports that silently lost audio:
+
+- Failed track probes are no longer treated as proof that a video has no audio, and failed probe results are not cached.
+- The export explicitly requests an audio output track when audio should be kept, then checks the finished file and retries audio encoding once if needed.

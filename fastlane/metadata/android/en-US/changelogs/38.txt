@@ -1,0 +1,5 @@
+Compressor 1.9.2 adds same-name output replacement:
+
+- Existing outputs can be replaced under the template-generated name after a complete temporary copy is written.
+- If the destination is the source video, the original is protected and a distinct output name is used.
+- The result screen avoids offering deletion when the source was actually replaced.

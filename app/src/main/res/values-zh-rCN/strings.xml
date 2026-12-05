@@ -69,6 +69,8 @@
     <string name="target_size_ratio">目标大小比例：%1$d%%</string>
     <string name="error_video_track_unreadable">无法读取该文件中的视频轨道。文件可能已损坏、尚未下载完成，或使用了不支持的封装。</string>
     <string name="error_busy_switch_video">压缩进行中，已取消当前任务；请重新选择新视频。</string>
+    <string name="error_busy_batch">批量任务正在运行，请先取消再开始新的队列。</string>
+    <string name="error_busy_saving">成品仍在保存，请等待保存完成后再选择新视频。</string>
     <string name="save_error_banner">尚未保存：%1$s</string>
     <string name="error_prefix">错误：%1$s</string>
     <string name="select_video">选择要压缩的视频</string>
@@ -264,8 +266,8 @@
     <string name="permission_screen_subtitle">此版本包含删除原始视频和保留原始文件名等新功能，这些功能需要您的授权才能正常工作。</string>
     <string name="permission_card_videos_title">访问图库</string>
     <string name="permission_card_videos_desc">仅访问视频元数据，以识别原始文件名并在您要求时删除原始视频。</string>
-    <string name="permission_card_storage_title">仍无法访问手机存储</string>
-    <string name="permission_card_storage_desc">Compressor 无法访问您的个人照片、文档、下载内容或任何其他文件。</string>
+    <string name="permission_card_storage_title">所有文件访问权限是可选的</string>
+    <string name="permission_card_storage_desc">内置文件浏览器需要“所有文件访问”权限才能列出文件夹。Compressor 只处理您选择的视频，不会自动上传或分享文件。</string>
     <string name="permission_card_network_title">仍无法访问互联网</string>
     <string name="permission_card_network_desc">Compressor 没有网络访问权限。所有操作都在您的设备上以 100% 离线且私密的方式进行。</string>
     <string name="permission_screen_footer">如果您不愿意，无需授予权限。如果您选择不授予，Compressor 将继续像以前一样工作。您可以随时在设置中更改。</string>
@@ -274,7 +276,7 @@
     <string name="whats_new_1_title">内置文件浏览器</string>
     <string name="whats_new_1_desc">直接浏览文件夹，不再出现系统选择器和澎湃「安全访问」弹窗。照片选择器与第三方应用选择仍然保留。</string>
     <string name="whats_new_2_title">批量压缩</string>
-    <string name="whats_new_2_desc">一次排队最多 50 个视频，逐条显示进度，结束给出总节省。前台服务让长批量在熄屏后也能继续。</string>
+    <string name="whats_new_2_desc">视频可以任意数量排队，逐条显示进度，结束给出总节省。前台服务让长批量在熄屏后也能继续。</string>
     <string name="whats_new_3_title">性能模式</string>
     <string name="whats_new_3_desc">自动识别芯片、GPU 与内存，在旗舰硬件上以实时优先级驱动硬件编码器，并带有联发科安全回退。</string>
     <string name="whats_new_4_title">更稳的导出</string>
@@ -326,12 +328,14 @@
     <string name="batch_saved_to_folder">已保存到 %1$s</string>
     <string name="batch_remove_item">从队列移除</string>
     <string name="batch_add_more">继续添加视频</string>
+    <string name="batch_retry_save">重试保存</string>
+    <string name="batch_share_output">分享</string>
     <string name="batch_done">完成</string>
     <string name="batch_notification_title">正在压缩视频</string>
     <string name="batch_notification_progress">已完成 %1$d / %2$d</string>
     <string name="batch_notification_preparing">准备中…</string>
     <string name="batch_notification_channel">压缩进度</string>
-    <string name="batch_notification_channel_desc">批量压缩运行时显示</string>
+    <string name="batch_notification_channel_desc">受保护的视频压缩运行时显示</string>
 
     <!-- 内置文件浏览器 -->
     <string name="file_browser_title">选择视频</string>
@@ -368,7 +372,7 @@
     <string name="performance_tuning">当前调优</string>
     <string name="performance_tuning_realtime">编码器实时优先级</string>
     <string name="performance_tuning_operating_rate">编码器帧率提示</string>
-    <string name="performance_tuning_wakelock">批量压缩时保持 CPU 唤醒</string>
+    <string name="performance_tuning_wakelock">受保护的导出期间保持 CPU 唤醒</string>
     <string name="performance_tuning_fgs">批量压缩时使用前台服务</string>
     <string name="performance_tuning_codec_db">按机型调优编码器</string>
     <string name="performance_tuning_io">提升保存/复制线程优先级</string>
@@ -377,6 +381,6 @@
     <string name="performance_tuning_mtk_vbr">联发科 VBR 兼容处理</string>
     <string name="performance_tuning_hyperos">澎湃 OS 后台保护</string>
     <string name="performance_tuning_none">未启用额外调优</string>
-    <string name="performance_note">调优只改变硬件编码器的驱动方式。长时间批量压缩时，更高优先级会增加发热与耗电。</string>
+    <string name="performance_note">调优会改变硬件编码器的工作方式。长时间导出时，更高优先级会增加发热与耗电。</string>
     <string name="performance_batch_tip">提示：批量压缩会对队列中的每个视频套用当前的视频、音频与预设设置。</string>
 </resources>

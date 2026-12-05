@@ -353,7 +353,6 @@ private fun tuningItems(tuning: EncoderTuning, profile: DeviceProfile): List<Str
     if (tuning.holdWakeLock) items.add(stringResource(R.string.performance_tuning_wakelock))
     if (tuning.useForegroundService) items.add(stringResource(R.string.performance_tuning_fgs))
     if (tuning.useCodecDbLite) items.add(stringResource(R.string.performance_tuning_codec_db))
-    if (tuning.boostIoThreadPriority) items.add(stringResource(R.string.performance_tuning_io))
     if (tuning.prefetchNextItem) items.add(stringResource(R.string.performance_tuning_prefetch))
     if (tuning.preferCbr) items.add(stringResource(R.string.performance_tuning_cbr))
     if (profile.isMediaTek) items.add(stringResource(R.string.performance_tuning_mtk_vbr))

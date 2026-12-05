@@ -256,8 +256,8 @@
     <string name="permission_screen_subtitle">このリリースには、元の動画の削除や元のファイル名の保持など、権限が必要な新機能が含まれています。</string>
     <string name="permission_card_videos_title">ギャラリーへのアクセス</string>
     <string name="permission_card_videos_desc">元のファイル名を特定し、リクエストに応じて元の動画を削除するために、動画のメタデータにのみアクセスします。</string>
-    <string name="permission_card_storage_title">スマートフォンのストレージにはアクセスしません</string>
-    <string name="permission_card_storage_desc">Compressor は、個人の写真、ドキュメント、ダウンロード、その他のファイルにアクセスできません。</string>
+    <string name="permission_card_storage_title">全ファイルへのアクセスは任意です</string>
+    <string name="permission_card_storage_desc">フォルダーを表示するため、内蔵ファイルブラウザーは全ファイルへのアクセスを求めます。Compressor が処理するのは選択した動画のみで、ファイルを自動でアップロードまたは共有することはありません。</string>
     <string name="permission_card_network_title">インターネットにはアクセスしません</string>
     <string name="permission_card_network_desc">Compressor にはネットワークアクセスがありません。すべてがデバイス上で100%オフラインかつプライベートに行われます。</string>
     <string name="permission_screen_footer">権限を許可したくない場合は許可する必要はありません。許可しない場合でも、Compressor はこれまで通り動作します。設定でいつでも変更できます。</string>

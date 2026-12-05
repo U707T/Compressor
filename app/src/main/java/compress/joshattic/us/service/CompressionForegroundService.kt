@@ -17,11 +17,11 @@ import compress.joshattic.us.MainActivity
 import compress.joshattic.us.R
 
 /**
- * Keeps a long batch alive while the app is in the background.
+ * Keeps a protected export alive while the app is in the background.
  *
  * Xiaomi HyperOS (and other aggressive OEM power managers) will freeze or kill a
  * plain background process mid-encode; a `dataSync` foreground service makes the
- * export survive screen-off and app switching. The export itself still runs in
+ * export more resilient to screen-off and app switching. The export itself still runs in
  * [compress.joshattic.us.viewmodel.CompressorViewModel] — this service only owns
  * the notification and the process priority.
  */

@@ -158,6 +158,31 @@ class CompressorUiStateTest {
     }
 
     @Test
+    fun heightForShortSide_neverUpscalesPortraitOrLandscape() {
+        val portrait = CompressorUiState(originalWidth = 720, originalHeight = 1280)
+        val landscape = CompressorUiState(originalWidth = 1280, originalHeight = 720)
+
+        assertEquals(1280, portrait.heightForShortSide(1080))
+        assertEquals(1280, portrait.heightForShortSide(720))
+        assertEquals(720, landscape.heightForShortSide(1080))
+        assertEquals(720, landscape.heightForShortSide(720))
+    }
+
+    @Test
+    fun autoAdjust_neverRaisesAudioRateAboveSource() {
+        val state = CompressorUiState(
+            originalWidth = 1920,
+            originalHeight = 1080,
+            originalAudioBitrate = 96_000,
+            audioBitrate = 320_000,
+            durationMs = 60_000L
+        )
+
+        assertEquals(96_000, state.autoAdjust(500f).audioBitrate)
+        assertEquals(96_000, state.autoAdjust(1f, lockAudioBitrate = true).audioBitrate)
+    }
+
+    @Test
     fun testAutoAdjust_restoresResolutionAndFpsWhenTargetSizeIncreases() {
         val initialState = CompressorUiState(
             originalWidth = 1080,

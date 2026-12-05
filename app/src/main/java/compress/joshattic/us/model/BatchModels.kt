@@ -32,7 +32,18 @@ data class BatchItem(
     val originalSize: Long = 0L,
     val status: BatchItemStatus = BatchItemStatus.PENDING,
     val resultSize: Long = 0L,
-    val error: String? = null
+    val error: String? = null,
+    /**
+     * 导出成功但保存失败时，成品仍留在 cacheDir 的路径。
+     *
+     * 汇总页据此提供「重试保存」，退出队列时也会把这个文件移到
+     * `filesDir/unsaved_batch/`，避免数小时编码随 `clearCache()` 一起消失。
+     */
+    val pendingOutputPath: String? = null,
+    /** 本次导出使用的目标文件名与源显示名，重试保存时复用，避免依赖已被重置的 UI 状态。 */
+    val outputName: String? = null,
+    val sourceName: String? = null,
+    val sourceUriString: String? = null
 ) {
     val savedBytes: Long
         get() = if (originalSize > 0L && resultSize > 0L) {

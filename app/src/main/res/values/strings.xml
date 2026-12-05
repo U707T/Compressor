@@ -74,6 +74,9 @@
     <string name="target_size_ratio">Target size ratio: %1$d%%</string>
     <string name="error_video_track_unreadable">Could not read a video track in this file. It may be corrupted, still downloading, or use an unsupported container.</string>
     <string name="error_busy_switch_video">A compression is running. It was cancelled; pick the new video again.</string>
+    <string name="error_busy_batch">A batch is already running. Cancel it before starting a new queue.</string>
+    <string name="error_busy_saving">The finished video is still being saved. Wait for the save to finish, then pick another video.</string>
+    <string name="error_output_folder">Could not keep access to that folder. Choose another output folder.</string>
     <string name="save_error_banner">Not saved yet: %1$s</string>
     <string name="error_prefix">Error: %1$s</string>
     <string name="select_video">Select a video to compress</string>
@@ -289,8 +292,8 @@
     <string name="permission_screen_subtitle">This release includes new features like deleting the original video and keeping the original file name which needs your permission to work.</string>
     <string name="permission_card_videos_title">Access Gallery</string>
     <string name="permission_card_videos_desc">Only accesses video metadata to identify original file names and delete original videos when you ask.</string>
-    <string name="permission_card_storage_title">Still can\'t access your phone\'s storage</string>
-    <string name="permission_card_storage_desc">Compressor has no access to your personal photos, documents, downloads, or any other files.</string>
+    <string name="permission_card_storage_title">All-files access is optional</string>
+    <string name="permission_card_storage_desc">The built-in file browser asks for all-files access so it can list folders directly. Compressor only reads the videos you choose; nothing is uploaded or shared without your action.</string>
     <string name="permission_card_network_title">Still doesn\'t access the internet</string>
     <string name="permission_card_network_desc">Compressor has no network access. Everything happens 100% offline and privately on your device.</string>
     <string name="permission_screen_footer">You don\'t have to grant permission if you don\'t want to. If you choose not to, Compressor will continue working like it did before. You can always change this in Settings.</string>
@@ -299,7 +302,7 @@
     <string name="whats_new_1_title">Built-in file browser</string>
     <string name="whats_new_1_desc">Browse folders directly with all-files access — no system picker and no HyperOS “secure access” dialog. Photo picker and third-party apps are still available.</string>
     <string name="whats_new_2_title">Batch compression</string>
-    <string name="whats_new_2_desc">Queue up to 50 videos, watch per-video progress, and get a total storage summary. Long batches survive screen-off thanks to a foreground service.</string>
+    <string name="whats_new_2_desc">Queue as many videos as you like, watch per-video progress, and get a total storage summary. Long batches survive screen-off thanks to a foreground service.</string>
     <string name="whats_new_3_title">Performance mode</string>
     <string name="whats_new_3_desc">Compressor detects your SoC, GPU and RAM and drives the hardware encoder at realtime priority on flagship hardware — with MediaTek-safe fallbacks.</string>
     <string name="whats_new_4_title">More stable exports</string>
@@ -352,12 +355,14 @@
     <string name="batch_saved_to_folder">Saved to %1$s</string>
     <string name="batch_remove_item">Remove from queue</string>
     <string name="batch_add_more">Add more videos</string>
+    <string name="batch_retry_save">Retry save</string>
+    <string name="batch_share_output">Share</string>
     <string name="batch_done">Done</string>
     <string name="batch_notification_title">Compressing videos</string>
     <string name="batch_notification_progress">%1$d of %2$d finished</string>
     <string name="batch_notification_preparing">Preparing…</string>
     <string name="batch_notification_channel">Compression progress</string>
-    <string name="batch_notification_channel_desc">Shown while a batch compression is running</string>
+    <string name="batch_notification_channel_desc">Shown while a protected video compression is running</string>
 
     <!-- Built-in file browser -->
     <string name="file_browser_title">Select a video</string>
@@ -394,7 +399,7 @@
     <string name="performance_tuning">Active tuning</string>
     <string name="performance_tuning_realtime">Realtime encoder priority</string>
     <string name="performance_tuning_operating_rate">Encoder operating rate hint</string>
-    <string name="performance_tuning_wakelock">Keep CPU awake during batches</string>
+    <string name="performance_tuning_wakelock">Keep CPU awake during protected exports</string>
     <string name="performance_tuning_fgs">Foreground service during batches</string>
     <string name="performance_tuning_codec_db">Per-device encoder tuning</string>
     <string name="performance_tuning_io">Boost save/copy thread priority</string>
@@ -403,6 +408,6 @@
     <string name="performance_tuning_mtk_vbr">MediaTek VBR workaround</string>
     <string name="performance_tuning_hyperos">HyperOS background protection</string>
     <string name="performance_tuning_none">No optional tuning active</string>
-    <string name="performance_note">Tuning only changes how the hardware encoder is driven. Higher priority can increase heat and battery use during long batches.</string>
+    <string name="performance_note">Tuning changes how the hardware encoder is driven. Higher priority can increase heat and battery use during long exports.</string>
     <string name="performance_batch_tip">Tip: batch compression uses the current video, audio and preset settings for every queued video.</string>
 </resources>

@@ -283,6 +283,9 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private var compressionJob: Job? = null
+    private var exportSetupJob: Job? = null
+    /** Incremented by every cancel; stale setup coroutines must not start an export. */
+    @Volatile private var exportToken = 0
     private var activeTransformer: Transformer? = null
     private val probeCache = object : LinkedHashMap<Uri, TrackProbe>(4, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Uri, TrackProbe>?): Boolean =
@@ -292,6 +295,12 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     private var batchJob: Job? = null
     @Volatile private var batchCancelled = false
     private var batchWakeLock: PowerManager.WakeLock? = null
+    /** Incremented whenever a batch starts or is cancelled; stale runners must not write state. */
+    @Volatile private var batchGeneration = 0
+    /** Output names already used by successful saves in the current batch. */
+    private val batchOutputNames = mutableSetOf<String>()
+    /** Source filenames of the current batch; never overwrite one of these. */
+    private val batchSourceNames = mutableSetOf<String>()
 
     private suspend fun probeTracksCached(context: Context, uri: Uri): TrackProbe =
         withContext(Dispatchers.IO) {
@@ -312,13 +321,22 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         // 仍在编码 → 成品按"当前状态"命名保存、结果页「删除原视频」删的是新视频。
         // 这里先取消并拒绝，宁可让用户重选，也不能错配/删错。
         val state = _uiState.value
-        if (state.isCompressing || state.batchActive) {
-            viewModelScope.launch(Dispatchers.IO) {
-                cancelCompression()
-                cancelBatch()
-                _uiState.update {
-                    it.copy(error = getApplication<Application>().getString(R.string.error_busy_switch_video))
-                }
+        if (state.batchActive || batchJob?.isActive == true) {
+            _uiState.update {
+                it.copy(error = getApplication<Application>().getString(R.string.error_busy_batch))
+            }
+            return
+        }
+        if (state.isSaving) {
+            _uiState.update {
+                it.copy(error = getApplication<Application>().getString(R.string.error_busy_saving))
+            }
+            return
+        }
+        if (state.isCompressing) {
+            cancelCompression()
+            _uiState.update {
+                it.copy(error = getApplication<Application>().getString(R.string.error_busy_switch_video))
             }
             return
         }
@@ -456,7 +474,11 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                      videoCodec = preferredCodec,
                      useH265 = preferredCodec == MimeTypes.VIDEO_H265,
                      activePreset = QualityPreset.CUSTOM,
-                     audioBitrate = audioConfig.defaultAudioBitrate,
+                     audioBitrate = if (audioConfig.defaultAudioBitrate > 0 && audioBitrate > 0) {
+                         minOf(audioConfig.defaultAudioBitrate, audioBitrate)
+                     } else {
+                         audioConfig.defaultAudioBitrate
+                     },
                      audioBitrateLocked = false,
                      targetResolutionLocked = false,
                      targetFpsLocked = false,
@@ -514,6 +536,13 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             }
             val targetFpsVal = if (config.targetFps > 0 && current.originalFps >= config.targetFps) config.targetFps else 0
             val targetMb = (current.originalSize / (1024.0 * 1024.0) * config.sizeRatio).toFloat().coerceAtLeast(0.1f)
+            // A preset cannot add audio detail the source does not have. Keep the
+            // configured rate only when it is at or below the source rate.
+            val presetAudioBitrate = if (config.audioBitrate > 0 && current.originalAudioBitrate > 0) {
+                minOf(config.audioBitrate, current.originalAudioBitrate)
+            } else {
+                config.audioBitrate
+            }
 
             _uiState.update { 
                 it.copy(
@@ -521,11 +550,10 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     targetResolutionHeight = targetHeight,
                     targetFps = targetFpsVal,
                     targetSizeMb = targetMb,
-                    audioBitrate = config.audioBitrate,
+                    audioBitrate = presetAudioBitrate,
                     audioBitrateLocked = true,
                     targetResolutionLocked = true,
-                    targetFpsLocked = true,
-                    removeAudio = false
+                    targetFpsLocked = true
                 ).autoAdjust(targetMb, lockAudioBitrate = true, allowUpward = false)
             }
         }
@@ -1131,8 +1159,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun setCustomOutputFolder(context: Context, treeUri: Uri) {
-        try {
+    fun setCustomOutputFolder(context: Context, treeUri: Uri): Boolean {
+        return try {
             releasePersistedTreeUri(context, _uiState.value.customOutputTreeUri)
             context.contentResolver.takePersistableUriPermission(treeUri, PERSIST_URI_FLAGS)
             val folderName = resolveFolderDisplayName(context, treeUri)
@@ -1146,8 +1174,10 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     customOutputFolderName = folderName
                 )
             }
+            true
         } catch (e: Exception) {
             e.printStackTrace()
+            false
         }
     }
 
@@ -1227,7 +1257,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     fun setResolution(height: Int) {
         _uiState.update {
             val isVertical = it.originalHeight > it.originalWidth
-            val mappedHeight = if (
+            val rawMappedHeight = if (
                 isVertical &&
                 it.originalWidth > 0 &&
                 it.originalHeight > 0 &&
@@ -1236,6 +1266,11 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 (height.toLong() * it.originalHeight / it.originalWidth).toInt()
             } else {
                 height
+            }
+            val mappedHeight = if (it.originalHeight > 0) {
+                rawMappedHeight.coerceAtMost(it.originalHeight)
+            } else {
+                rawMappedHeight
             }
             it.copy(
                 targetResolutionHeight = mappedHeight,
@@ -1367,11 +1402,25 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     }
     
     fun cancelCompression() {
+        // Invalidate the in-flight export so a setup coroutine that is still
+        // probing or planning cannot start a Transformer afterwards.
+        exportToken++
+        exportSetupJob?.cancel()
+        exportSetupJob = null
         activeTransformer?.cancel()
+        activeTransformer = null
         compressionJob?.cancel()
         pendingCompletion?.complete(false)
         pendingCompletion = null
         _uiState.update { it.copy(isCompressing = false, progress = 0f) }
+        if (!_uiState.value.batchActive) stopSingleExportProtection()
+    }
+
+    /** Releases the wake lock / FGS only when no batch owns them. */
+    private fun stopSingleExportProtection() {
+        if (_uiState.value.batchActive) return
+        releaseBatchWakeLock()
+        CompressionForegroundService.stop(getApplication())
     }
 
     /** Resolves the encoder tuning for the current device and export plan. */
@@ -1477,9 +1526,32 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
      */
     fun prepareBatch(context: Context, uris: List<Uri>, append: Boolean = false) {
         if (uris.isEmpty()) return
+        // A new multi-share must not replace the queue while the old runner is
+        // still alive: runBatch reads the shared UI state, so replacing the list
+        // would make the old loop encode/save into the new queue. Reject with a
+        // visible message instead; the user can cancel the current batch first.
+        if (_uiState.value.batchActive || batchJob?.isActive == true) {
+            _uiState.update {
+                it.copy(error = getApplication<Application>().getString(R.string.error_busy_batch))
+            }
+            return
+        }
         // A share intent can arrive while a single export is still running; the
         // encoder must not be shared between the two pipelines.
-        if (_uiState.value.isCompressing) cancelCompression()
+        if (_uiState.value.isSaving) {
+            _uiState.update {
+                it.copy(error = getApplication<Application>().getString(R.string.error_busy_saving))
+            }
+            return
+        }
+        if (_uiState.value.isCompressing) {
+            cancelCompression()
+            _uiState.update {
+                it.copy(error = getApplication<Application>().getString(R.string.error_busy_switch_video))
+            }
+            return
+        }
+        val preparationGeneration = ++batchGeneration
         viewModelScope.launch(Dispatchers.IO) {
             val picked = uris.distinct()
                 .map { uri ->
@@ -1495,28 +1567,31 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             } else {
                 picked
             }
-            _uiState.update {
-                it.copy(
-                    batchItems = items,
-                    batchActive = false,
-                    batchIndex = -1,
-                    batchSummary = null,
-                    batchOverallProgress = 0f,
-                    // The batch screen replaces the single-item flow, so drop any
-                    // stale result from a previous compression.
-                    selectedUri = null,
-                    compressedUri = null,
-                    compressedSize = 0L,
-                    currentOutputSize = 0L,
-                    isCompressing = false,
-                    progress = 0f,
-                    saveSuccess = false,
-                    outputOverwroteSource = false,
-                    saveError = null,
-                    isSaving = false,
-                    error = null,
-                    errorLog = null
-                )
+            withContext(Dispatchers.Main) {
+                if (preparationGeneration != batchGeneration || _uiState.value.batchActive) return@withContext
+                _uiState.update {
+                    it.copy(
+                        batchItems = items,
+                        batchActive = false,
+                        batchIndex = -1,
+                        batchSummary = null,
+                        batchOverallProgress = 0f,
+                        // The batch screen replaces the single-item flow, so drop any
+                        // stale result from a previous compression.
+                        selectedUri = null,
+                        compressedUri = null,
+                        compressedSize = 0L,
+                        currentOutputSize = 0L,
+                        isCompressing = false,
+                        progress = 0f,
+                        saveSuccess = false,
+                        outputOverwroteSource = false,
+                        saveError = null,
+                        isSaving = false,
+                        error = null,
+                        errorLog = null
+                    )
+                }
             }
         }
     }
@@ -1533,12 +1608,24 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun startBatchCompression(context: Context) {
+        if (batchJob?.isActive == true) return
         if (_uiState.value.isCompressing) cancelCompression()
         val state = _uiState.value
         if (state.batchActive || state.batchItems.isEmpty()) return
         if (state.batchItems.all { it.status == BatchItemStatus.DONE }) return
 
         batchCancelled = false
+        batchOutputNames.clear()
+        batchSourceNames.clear()
+        state.batchItems
+            .filter { it.status == BatchItemStatus.DONE }
+            .mapNotNull { it.outputName }
+            .forEach { batchOutputNames.add(it.lowercase(Locale.US)) }
+        state.batchItems
+            .map { it.displayName }
+            .filter { it.isNotBlank() }
+            .forEach { batchSourceNames.add(it.lowercase(Locale.US)) }
+        val generation = ++batchGeneration
         val tuning = resolveTuning(state)
         _uiState.update {
             it.copy(
@@ -1558,23 +1645,27 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         if (tuning.useForegroundService) {
             CompressionForegroundService.start(getApplication(), state.batchItems.size)
         }
-        batchJob = viewModelScope.launch { runBatch(context) }
+        batchJob = viewModelScope.launch { runBatch(context, generation) }
     }
 
     /** Sequential queue runner: one hardware encoder session at a time. */
-    private suspend fun runBatch(activityContext: Context) {
+    private suspend fun runBatch(activityContext: Context, generation: Int) {
         // Never keep the Activity alive for a multi-hour queue.
         val context = getApplication<Application>()
         val tuning = resolveTuning()
-        val total = _uiState.value.batchItems.size
+        // Snapshot the queue. The old runner must never read a queue that a later
+        // share replaced; generation checks below also stop it from writing back.
+        val queue = _uiState.value.batchItems
+        val total = queue.size
         var cancelled = false
 
         for (index in 0 until total) {
+            if (generation != batchGeneration) return
             if (batchCancelled) {
                 cancelled = true
                 break
             }
-            val item = _uiState.value.batchItems.getOrNull(index) ?: break
+            val item = queue.getOrNull(index) ?: break
             if (item.status == BatchItemStatus.DONE || item.status == BatchItemStatus.CANCELLED) continue
 
             _uiState.update { it.copy(batchIndex = index) }
@@ -1583,7 +1674,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             // CPU 不会被系统挂起。acquireBatchWakeLock 内部先 release 再 acquire，
             // 所以重复调用不会叠加持有。
             acquireBatchWakeLock(tuning)
-            updateBatchItem(index) {
+            updateBatchItem(index, generation) {
                 it.copy(status = BatchItemStatus.PREPARING, error = null, resultSize = 0L)
             }
             CompressionForegroundService.update(
@@ -1600,13 +1691,16 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 if (!loadSelection(context, item.uri)) {
                     val message = _uiState.value.error
                         ?: context.getString(R.string.error_video_track_unreadable)
-                    updateBatchItem(index) {
+                    updateBatchItem(index, generation) {
                         it.copy(status = BatchItemStatus.FAILED, error = message)
                     }
                     continue
                 }
                 val loaded = _uiState.value
-                updateBatchItem(index) {
+                loaded.originalName?.takeIf { it.isNotBlank() }?.let {
+                    batchSourceNames.add(it.lowercase(Locale.US))
+                }
+                updateBatchItem(index, generation) {
                     it.copy(
                         displayName = loaded.originalName ?: it.displayName,
                         originalSize = if (loaded.originalSize > 0L) loaded.originalSize else it.originalSize,
@@ -1626,38 +1720,85 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     if (outcome == null) cancelCompression()
                     val message = _uiState.value.error
                         ?: context.getString(R.string.batch_error_unknown)
-                    updateBatchItem(index) {
-                        it.copy(status = BatchItemStatus.FAILED, error = message)
+                    val failedOutput = _uiState.value.compressedUri?.path?.let(::File)
+                    val failedState = _uiState.value
+                    val failedOutputName = compressedOutputFileName(failedState)
+                    val recoverablePath = failedOutput
+                        ?.takeIf { it.exists() }
+                        ?.let { withContext(Dispatchers.IO) { preserveUnsavedOutput(it, failedOutputName) } }
+                        ?.absolutePath
+                    updateBatchItem(index, generation) {
+                        it.copy(
+                            status = BatchItemStatus.FAILED,
+                            error = message,
+                            pendingOutputPath = recoverablePath,
+                            outputName = failedOutputName.takeIf { recoverablePath != null },
+                            sourceName = failedState.originalName,
+                            sourceUriString = failedState.selectedUri?.toString()
+                        )
                     }
                     continue
                 }
 
                 val resultSize = _uiState.value.compressedSize
-                updateBatchItem(index) {
-                    it.copy(status = BatchItemStatus.SAVING, resultSize = resultSize)
+                val tempPath = _uiState.value.compressedUri?.path
+                val sourceName = _uiState.value.originalName
+                val outputName = nextBatchOutputName(compressedOutputFileName(_uiState.value))
+                updateBatchItem(index, generation) {
+                    it.copy(
+                        status = BatchItemStatus.SAVING,
+                        resultSize = resultSize,
+                        outputName = outputName,
+                        sourceName = sourceName,
+                        // Register the finished file before the cancellable copy so a
+                        // cancel during saving still leaves a recoverable reference.
+                        pendingOutputPath = tempPath
+                    )
                 }
-                val saveError = persistBatchOutput(context)
-                updateBatchItem(index) {
+                val sourceUri = _uiState.value.selectedUri
+                val outputFile = tempPath?.let(::File)
+                // Every queued video is a potential input in the destination
+                // folder; replacing a later item's file would destroy data.
+                val protectedSourceNames = batchSourceNames
+                val saveResult = if (outputFile == null) {
+                    MediaSaver.SaveResult(getApplication<Application>().getString(R.string.error_file_lost))
+                } else {
+                    persistBatchOutput(context, outputFile, outputName, sourceName, sourceUri, protectedSourceNames)
+                }
+                saveResult.savedName?.let { batchOutputNames.add(it.lowercase(Locale.US)) }
+                val saveError = saveResult.error
+                val recoverablePath = if (saveError == null || tempPath == null) {
+                    null
+                } else {
+                    withContext(Dispatchers.IO) {
+                        preserveUnsavedOutput(File(tempPath), outputName)?.absolutePath ?: tempPath
+                    }
+                }
+                updateBatchItem(index, generation) {
                     it.copy(
                         status = if (saveError == null) BatchItemStatus.DONE else BatchItemStatus.FAILED,
                         error = saveError,
-                        resultSize = resultSize
+                        resultSize = resultSize,
+                        pendingOutputPath = recoverablePath,
+                        outputName = outputName,
+                        sourceName = sourceName,
+                        sourceUriString = sourceUri?.toString()
                     )
                 }
-                // Only drop the temp file when it is safely persisted; a failed save
-                // keeps it in the cache so the export is not silently lost.
+                // Only drop the temp file when it is safely persisted; failed output
+                // is moved out of cache so init/clearCache cannot delete it.
                 if (saveError == null) deleteCurrentTempOutput()
             } catch (cancellation: kotlinx.coroutines.CancellationException) {
                 throw cancellation
             } catch (e: Exception) {
-                updateBatchItem(index) {
+                updateBatchItem(index, generation) {
                     it.copy(
                         status = BatchItemStatus.FAILED,
                         error = e.message ?: context.getString(R.string.batch_error_unknown)
                     )
                 }
             } finally {
-                if (!batchCancelled) {
+                if (generation == batchGeneration && !batchCancelled) {
                     _uiState.update {
                         val updated = it.copy(isCompressing = false, progress = 0f)
                         updated.copy(batchOverallProgress = updated.computeBatchProgress())
@@ -1693,6 +1834,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun cancelBatch() {
         batchCancelled = true
+        batchGeneration++
         cancelCompression()
         batchJob?.cancel()
         _uiState.update { state ->
@@ -1711,8 +1853,16 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
 
     /** Leaves the batch screens and clears the queue. */
     fun clearBatch() {
-        if (_uiState.value.batchActive) return
-        clearCache()
+        val state = _uiState.value
+        if (state.batchActive || state.batchItems.any { it.status == BatchItemStatus.SAVING }) return
+        val pending = state.batchItems.mapNotNull { item ->
+            item.pendingOutputPath?.let { path -> item to path }
+        }
+        if (pending.isNotEmpty()) {
+            // Preserve the unsaved outputs. Do not clear the shared cache here:
+            // another failed single export may also still be awaiting a retry.
+            preserveUnsavedBatchOutputs(pending)
+        }
         _uiState.update {
             it.copy(
                 batchItems = emptyList(),
@@ -1720,9 +1870,66 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 batchIndex = -1,
                 batchSummary = null,
                 batchOverallProgress = 0f,
-                batchDestinationLabel = null
+                batchDestinationLabel = null,
+                selectedUri = null,
+                originalMediaUri = null,
+                originalName = null,
+                originalSize = 0L,
+                originalWidth = 0,
+                originalHeight = 0,
+                originalBitrate = 0,
+                originalAudioBitrate = 0,
+                originalFps = 30f,
+                originalVideoMime = null,
+                durationMs = 0L,
+                compressedUri = null,
+                compressedSize = 0L,
+                currentOutputSize = 0L
             )
         }
+    }
+
+    /**
+     * Move unsaved batch outputs out of `cacheDir` before the queue is cleared.
+     *
+     * They cannot be re-opened from the UI yet, but they are no longer deleted by
+     * the next app start, so a stuck save can still be recovered manually (or by
+     * a future retry screen) instead of losing the encode.
+     */
+    private fun preserveUnsavedBatchOutputs(items: List<Pair<BatchItem, String>>) {
+        items.forEach { (item, path) ->
+            preserveUnsavedOutput(File(path), item.outputName)
+        }
+    }
+
+    /** Moves/copies one unsaved export to durable app-private files for retry or recovery. */
+    private fun preserveUnsavedOutput(source: File, preferredName: String?): File? {
+        if (!source.exists()) return null
+        val dir = File(getApplication<Application>().filesDir, "unsaved_batch")
+        if (!dir.exists() && !dir.mkdirs()) return null
+        if (runCatching { source.canonicalFile.parentFile == dir.canonicalFile }.getOrDefault(false)) {
+            return source
+        }
+        val safeName = preferredName?.replace(Regex("[\\\\/:*?\"<>|]"), "_") ?: source.name
+        var target = File(dir, safeName)
+        var counter = 2
+        while (target.exists()) {
+            val stem = safeName.substringBeforeLast('.', safeName)
+            val ext = if (safeName.contains('.')) ".${safeName.substringAfterLast('.')}" else ""
+            target = File(dir, "${stem}_$counter$ext")
+            counter++
+        }
+        // cacheDir and filesDir normally share a filesystem, so rename is fast
+        // and avoids copying multi-gigabyte exports. Fall back to copy only when
+        // the filesystem/provider refuses the move.
+        if (source.renameTo(target)) return target
+        val copied = runCatching {
+            source.copyTo(target, overwrite = false)
+            true
+        }.getOrDefault(false)
+        if (!copied) return null
+        runCatching { source.delete() }
+        return target
     }
 
     private fun finishBatch(cancelled: Boolean) {
@@ -1750,6 +1957,19 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 batchOverallProgress = it.computeBatchProgress(),
                 isCompressing = false,
                 progress = 0f,
+                // Batch leaves a "last loaded item" in the single-item fields;
+                // clearing them prevents Done from opening that item's config page.
+                selectedUri = null,
+                originalMediaUri = null,
+                originalName = null,
+                originalSize = 0L,
+                originalWidth = 0,
+                originalHeight = 0,
+                originalBitrate = 0,
+                originalAudioBitrate = 0,
+                originalFps = 30f,
+                originalVideoMime = null,
+                durationMs = 0L,
                 compressedUri = null,
                 compressedSize = 0L,
                 currentOutputSize = 0L,
@@ -1758,14 +1978,40 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun updateBatchItem(index: Int, transform: (BatchItem) -> BatchItem) {
+    private fun updateBatchItem(
+        index: Int,
+        generation: Int,
+        transform: (BatchItem) -> BatchItem
+    ) {
         _uiState.update { state ->
-            if (index !in state.batchItems.indices) return@update state
+            // Check ownership inside the atomic StateFlow update so a stale runner
+            // cannot mutate a later queue after cancellation or replacement.
+            if (generation != batchGeneration || index !in state.batchItems.indices) return@update state
             val items = state.batchItems.toMutableList()
             items[index] = transform(items[index])
             val updated = state.copy(batchItems = items)
             updated.copy(batchOverallProgress = updated.computeBatchProgress(state.progress))
         }
+    }
+
+    /**
+     * Returns a name that is unique within the current batch.
+     *
+     * Overwriting an old file with the same name is intentional, but two videos
+     * in one batch can resolve to the same template name (different folders,
+     * both named `VID_0001.mp4`). Without this reservation the second save would
+     * delete the first result and the summary would still claim two successes.
+     */
+    private fun nextBatchOutputName(preferred: String): String {
+        var candidate = preferred
+        var counter = 2
+        while (!batchOutputNames.add(candidate.lowercase(Locale.US))) {
+            val stem = preferred.substringBeforeLast('.', preferred)
+            val ext = if (preferred.contains('.')) ".${preferred.substringAfterLast('.')}" else ""
+            candidate = "${stem}_$counter$ext"
+            counter++
+        }
+        return candidate
     }
 
     private fun deleteCurrentTempOutput() {
@@ -1832,12 +2078,27 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         /**
          * 已经因为「成品丢音频」重试过一次。防止音轨确实无法编码时无限重试。
          */
-        allowAudioRetry: Boolean = false
+        allowAudioRetry: Boolean = false,
+        /**
+         * 同一次逻辑导出（含自动重试）共用同一个 token；0 表示新开一次导出。
+         */
+        operationToken: Int = 0
     ): Job = viewModelScope.launch(Dispatchers.Main) {
+        // Publish the busy state before the first suspension so a second export,
+        // batch replacement or share cannot slip in while this one is probing.
+        _uiState.update { it.copy(isCompressing = true, progress = 0f) }
         val done = completion ?: CompletableDeferred()
+        val token = if (operationToken != 0) operationToken else ++this@CompressorViewModel.exportToken
         pendingCompletion = done
         val currentState = _uiState.value
         val inputUri = currentState.selectedUri ?: run {
+            done.complete(false)
+            _uiState.update { it.copy(isCompressing = false) }
+            stopSingleExportProtection()
+            return@launch
+        }
+
+        if (token != this@CompressorViewModel.exportToken) {
             done.complete(false)
             return@launch
         }
@@ -1846,6 +2107,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         val plan = withContext(Dispatchers.IO) { buildCompressionPlan(probe, currentState) }
         if (plan.blockingError != null) {
             _uiState.update { it.copy(error = plan.blockingError, errorLog = null, isCompressing = false) }
+            stopSingleExportProtection()
             done.complete(false)
             return@launch
         }
@@ -1877,11 +2139,18 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         val targetBitrate = currentState.targetBitrate.toLong()
 
         val sourceAudioBitrate = probe.audioBitrate
-        val audioBitrateToUse = if (currentState.audioBitrate == 0) {
-            if (sourceAudioBitrate > 0) sourceAudioBitrate
-            else if (currentState.originalAudioBitrate > 0) currentState.originalAudioBitrate else 128_000
+        val requestedAudioBitrate = when {
+            currentState.audioBitrate == 0 && sourceAudioBitrate > 0 -> sourceAudioBitrate
+            currentState.audioBitrate == 0 && currentState.originalAudioBitrate > 0 -> currentState.originalAudioBitrate
+            currentState.audioBitrate == 0 -> 128_000
+            else -> currentState.audioBitrate
+        }
+        // Never re-encode at a higher rate than the source: it wastes the size
+        // budget and can push the video bitrate/resolution down for no gain.
+        val audioBitrateToUse = if (sourceAudioBitrate > 0) {
+            minOf(requestedAudioBitrate, sourceAudioBitrate)
         } else {
-            currentState.audioBitrate
+            requestedAudioBitrate
         }
 
         val videoMimeType = forcedOutputMimeType ?: plan.outputVideoMimeType
@@ -1904,7 +2173,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 true
             } else {
                 currentState.audioVolume == 1f &&
-                    (currentState.audioBitrate == 0 || currentState.audioBitrate == sourceAudioBitrate)
+                    (currentState.audioBitrate == 0 || audioBitrateToUse == sourceAudioBitrate)
             })
 
         // 探测失败不等于没有音轨：probe.shouldCarryAudio 在「确实无音轨」时才为
@@ -1913,6 +2182,11 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
 
         // Safe mode deliberately drops every optional hint.
         val tuning = if (safeMode) EncoderTuning(useForegroundService = true) else resolveTuning(currentState, plan)
+
+        // Single-item exports deserve the same process protection as a batch:
+        // long 4K exports on HyperOS are frozen just as easily when the user
+        // switches apps. The batch engine owns its own service/wake lock.
+        val singleExport = !_uiState.value.batchActive
 
         val decoderFactory = DefaultDecoderFactory.Builder(context)
             .setEnableDecoderFallback(true)
@@ -2014,6 +2288,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             .setEncoderFactory(encoderFactory)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                     // A cancelled export must not publish its result into the UI.
+                     if (token != this@CompressorViewModel.exportToken) return
                      val finalSize = outputFile.length()
                      val savedBytes = currentState.originalSize - finalSize
                      var newTotal = _uiState.value.totalSavedBytes
@@ -2038,7 +2314,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                              completion = done,
                              safeMode = safeMode,
                              allowSafeModeRetry = allowSafeModeRetry,
-                             allowAudioRetry = true
+                             allowAudioRetry = true,
+                             operationToken = token
                          )
                          return@onCompleted
                      }
@@ -2052,6 +2329,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                              totalSavedBytes = newTotal
                          ) 
                      }
+                     stopSingleExportProtection()
                      done.complete(true)
                      if (pendingCompletion === done) pendingCompletion = null
                      // Batch mode saves each item itself, with per-item error handling.
@@ -2090,7 +2368,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                                 allowHevcMuxerFallback = false,
                                 completion = done,
                                 safeMode = true,
-                                allowSafeModeRetry = false
+                                allowSafeModeRetry = false,
+                                operationToken = token
                             )
                         }
                         return
@@ -2105,7 +2384,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                                 forcedOutputMimeType = MimeTypes.VIDEO_H264,
                                 additionalWarnings = additionalWarnings + app.getString(R.string.warning_codec_fallback_h264),
                                 allowHevcMuxerFallback = false,
-                                completion = done
+                                completion = done,
+                                operationToken = token
                             )
                         }
                         return
@@ -2133,6 +2413,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                             errorLog = errorLog
                         ) 
                     }
+                    stopSingleExportProtection()
                     done.complete(false)
                     if (pendingCompletion === done) pendingCompletion = null
                 }
@@ -2190,7 +2471,20 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         .setHdrMode(hdrMode)
         .build()
 
+        // The export was cancelled while the pipeline was being prepared: do not
+        // start an encoder session after the UI has already moved on.
+        if (token != this@CompressorViewModel.exportToken) {
+            done.complete(false)
+            return@launch
+        }
+
         try {
+            if (singleExport) {
+                if (tuning.useForegroundService) {
+                    CompressionForegroundService.start(context, 0)
+                }
+                acquireBatchWakeLock(tuning)
+            }
             transformer.start(composition, outputPath)
         } catch (e: Exception) {
             _uiState.update {
@@ -2200,6 +2494,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     errorLog = e.stackTraceToString()
                 )
             }
+            stopSingleExportProtection()
             done.complete(false)
             return@launch
         }
@@ -2226,7 +2521,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 kotlinx.coroutines.delay(200)
             }
         }
-    }
+    }.also { exportSetupJob = it }
 
     internal fun createMediaItemSequence(
         editedMediaItem: EditedMediaItem,
@@ -2450,33 +2745,126 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     // ---------------------------------------------------------------- saving
 
     /**
-     * Persists the finished export. Returns null on success, or a human readable
-     * reason on failure. Runs on IO and never touches the UI state so the batch
-     * engine can call it directly.
+     * Persists the finished export. The result carries the actual filename that
+     * the destination accepted, so the batch engine can reserve it.
      */
-    private suspend fun persistBatchOutput(context: Context): String? {
-        val state = _uiState.value
-        val uri = state.compressedUri ?: return getApplication<Application>().getString(R.string.error_file_lost)
-        val file = File(uri.path ?: return getApplication<Application>().getString(R.string.error_file_lost))
-        if (!file.exists()) return getApplication<Application>().getString(R.string.error_file_lost)
-        val name = compressedOutputFileName(state)
+    private suspend fun persistBatchOutput(
+        context: Context,
+        file: File,
+        name: String,
+        sourceName: String?,
+        sourceUri: Uri?,
+        protectedSourceNames: Set<String>
+    ): MediaSaver.SaveResult {
+        if (!file.exists()) {
+            return MediaSaver.SaveResult(getApplication<Application>().getString(R.string.error_file_lost))
+        }
+        return persistOutput(context, file, name, sourceName, sourceUri, protectedSourceNames)
+    }
 
-        val treeUri = state.customOutputTreeUri
+    /**
+     * Writes an already-encoded file to the configured destination.
+     *
+     * Kept separate from [persistBatchOutput] so the batch summary can retry a
+     * failed save later without depending on the (by then reset) single-item UI
+     * state.
+     */
+    private suspend fun persistOutput(
+        context: Context,
+        file: File,
+        name: String,
+        sourceName: String?,
+        sourceUri: Uri?,
+        protectedSourceNames: Set<String> = emptySet()
+    ): MediaSaver.SaveResult {
+        val treeUri = _uiState.value.customOutputTreeUri
         if (!treeUri.isNullOrBlank()) {
-            // 按原名覆盖（含目标名等于源视频名的情况）：copyToTree 内部是
-            // 「先写完整 .part → 再替换」，失败时旧文件不受影响。
             val result = MediaSaver.copyToTree(
-                context, Uri.parse(treeUri), file, name, sourceName = state.originalName
+                context,
+                Uri.parse(treeUri),
+                file,
+                name,
+                sourceName = sourceName,
+                sourceUri = sourceUri,
+                protectedSourceNames = protectedSourceNames
             )
-            if (result.isSuccess) return null
+            if (result.isSuccess) return result
             // A broken SAF folder must not lose a finished export: fall back to the gallery.
             return MediaSaver.copyToGallery(
-                context, file, name, sourceName = state.originalName
-            ).error
+                context, file, name,
+                sourceName = sourceName,
+                sourceUri = sourceUri,
+                protectedSourceNames = protectedSourceNames
+            )
         }
         return MediaSaver.copyToGallery(
-            context, file, name, sourceName = state.originalName
-        ).error
+            context, file, name,
+            sourceName = sourceName,
+            sourceUri = sourceUri,
+            protectedSourceNames = protectedSourceNames
+        )
+    }
+
+    /**
+     * Retries a batch item whose encode succeeded but whose save failed.
+     *
+     * Uses the name/source captured at save time, not the mutable single-item
+     * state, so the retry cannot save under another video's name.
+     */
+    fun retryBatchSave(context: Context, index: Int) {
+        val state = _uiState.value
+        if (state.batchActive) return
+        val item = state.batchItems.getOrNull(index) ?: return
+        if (item.status != BatchItemStatus.FAILED) return
+        val generation = batchGeneration
+        val path = item.pendingOutputPath ?: return
+        val file = File(path)
+        if (!file.exists()) {
+            updateBatchItem(index, generation) {
+                it.copy(
+                    error = getApplication<Application>().getString(R.string.error_file_lost),
+                    pendingOutputPath = null
+                )
+            }
+            return
+        }
+        val name = item.outputName ?: compressedOutputFileName(state)
+        val protectedSourceNames = state.batchItems.map { it.displayName }.toSet()
+        updateBatchItem(index, generation) {
+            it.copy(status = BatchItemStatus.SAVING, error = null)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val sourceUri = item.sourceUriString?.let(Uri::parse) ?: item.uri
+            val saveResult = persistOutput(context, file, name, item.sourceName, sourceUri, protectedSourceNames)
+            if (saveResult.isSuccess) runCatching { file.delete() }
+            saveResult.savedName?.let { batchOutputNames.add(it.lowercase(Locale.US)) }
+            updateBatchItem(index, generation) {
+                it.copy(
+                    status = if (saveResult.isSuccess) BatchItemStatus.DONE else BatchItemStatus.FAILED,
+                    error = saveResult.error,
+                    pendingOutputPath = if (saveResult.isSuccess) null else {
+                        preserveUnsavedOutput(file, name)?.absolutePath ?: path
+                    }
+                )
+            }
+            if (generation == batchGeneration && saveResult.isSuccess) refreshBatchSummaryAfterRetry()
+        }
+    }
+
+    private fun refreshBatchSummaryAfterRetry() {
+        _uiState.update { state ->
+            val summary = state.batchSummary ?: return@update state
+            val completed = state.batchItems.filter { it.status == BatchItemStatus.DONE }
+            val failed = state.batchItems.count { it.status == BatchItemStatus.FAILED }
+            state.copy(
+                batchSummary = summary.copy(
+                    succeeded = completed.size,
+                    failed = failed,
+                    originalBytes = completed.sumOf { it.originalSize },
+                    resultBytes = completed.sumOf { it.resultSize }
+                )
+            )
+        }
     }
 
     /**
@@ -2523,17 +2911,29 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun saveToCustomTree(context: Context, treeUri: Uri) {
-        val sourceName = _uiState.value.originalName
+        val currentState = _uiState.value
+        val sourceName = currentState.originalName
+        val sourceUri = currentState.selectedUri
         runSave { file, name ->
-            MediaSaver.copyToTree(context, treeUri, file, name, sourceName = sourceName)
+            MediaSaver.copyToTree(
+                context, treeUri, file, name,
+                sourceName = sourceName,
+                sourceUri = sourceUri
+            )
         }
     }
 
     fun saveToGallery(context: Context) {
         // 相册路径同样按原名覆盖：先查同名条目再原地重写，不再生成「名称 (1).mp4」。
-        val sourceName = _uiState.value.originalName
+        val currentState = _uiState.value
+        val sourceName = currentState.originalName
+        val sourceUri = currentState.selectedUri
         runSave { file, name ->
-            MediaSaver.copyToGallery(context, file, name, sourceName = sourceName)
+            MediaSaver.copyToGallery(
+                context, file, name,
+                sourceName = sourceName,
+                sourceUri = sourceUri
+            )
         }
     }
 }

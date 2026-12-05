@@ -256,8 +256,8 @@
     <string name="permission_screen_subtitle">此版本包含刪除原始影片及保留原始檔名等新功能，這些功能需要您的授權才能運作。</string>
     <string name="permission_card_videos_title">存取媒體庫</string>
     <string name="permission_card_videos_desc">僅存取影片中繼資料，以識別原始檔名並在您要求時刪除原始影片。</string>
-    <string name="permission_card_storage_title">仍無法存取手機儲存空間</string>
-    <string name="permission_card_storage_desc">Compressor 無法存取您的個人相片、文件、下載內容或任何其他檔案。</string>
+    <string name="permission_card_storage_title">所有檔案存取為選用功能</string>
+    <string name="permission_card_storage_desc">內建檔案瀏覽器需要「所有檔案存取」權限才能列出資料夾。Compressor 只處理您選擇的影片，不會自動上傳或分享檔案。</string>
     <string name="permission_card_network_title">仍無法存取網際網路</string>
     <string name="permission_card_network_desc">Compressor 沒有網路存取權。所有作業都在您的裝置上以 100% 離線且私密的方式進行。</string>
     <string name="permission_screen_footer">如果您不願意，無需授予權限。如果您選擇不授予，Compressor 將繼續像以前一樣運作。您隨時可以在設定中變更。</string>

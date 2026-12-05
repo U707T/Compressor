@@ -256,8 +256,8 @@
     <string name="permission_screen_subtitle">이 릴리스에는 원본 동영상 삭제 및 원본 파일 이름 유지와 같은 새 기능이 포함되어 있으며, 작동하려면 권한이 필요합니다.</string>
     <string name="permission_card_videos_title">갤러리 접근</string>
     <string name="permission_card_videos_desc">원본 파일 이름을 식별하고 요청 시 원본 동영상을 삭제하기 위해 동영상 메타데이터에만 접근합니다.</string>
-    <string name="permission_card_storage_title">여전히 휴대폰 저장소에 접근할 수 없음</string>
-    <string name="permission_card_storage_desc">Compressor는 개인 사진, 문서, 다운로드 또는 기타 파일에 접근할 수 없습니다.</string>
+    <string name="permission_card_storage_title">모든 파일 접근은 선택 사항입니다</string>
+    <string name="permission_card_storage_desc">내장 파일 브라우저가 폴더를 표시하려면 모든 파일 접근 권한이 필요합니다. Compressor는 선택한 동영상만 처리하며 파일을 자동으로 업로드하거나 공유하지 않습니다.</string>
     <string name="permission_card_network_title">여전히 인터넷에 접근하지 않음</string>
     <string name="permission_card_network_desc">Compressor는 네트워크 접근 권한이 없습니다. 모든 작업은 기기에서 100% 오프라인 및 비공개로 이루어집니다.</string>
     <string name="permission_screen_footer">원하지 않으시면 권한을 부여하지 않아도 됩니다. 부여하지 않기로 선택하더라도 Compressor는 이전과 동일하게 작동합니다. 언제든지 설정에서 변경할 수 있습니다.</string>

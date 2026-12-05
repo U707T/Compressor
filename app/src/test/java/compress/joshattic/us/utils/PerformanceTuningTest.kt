@@ -40,7 +40,6 @@ class PerformanceTuningTest {
         assertTrue(tuning.isAggressive)
         assertEquals(60, tuning.operatingRateHint)
         assertTrue(tuning.holdWakeLock)
-        assertTrue(tuning.boostIoThreadPriority)
         assertTrue(tuning.prefetchNextItem)
     }
 

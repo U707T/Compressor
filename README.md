@@ -11,9 +11,9 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 ![Android](https://img.shields.io/badge/Android-3DDC84.svg?style=for-the-badge&logo=android&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg?style=for-the-badge)
 
-**当前版本：1.9.0**（`versionCode 36`）· `minSdk 24` · `targetSdk 37` · Media3 1.11.1
+**当前版本：1.9.6**（`versionCode 42`）· `minSdk 24` · `targetSdk 37` · Media3 1.11.1
 
-[下载 APK](https://github.com/U707T/Compressor/releases) · [更新日志](CHANGELOG.md) · [审计报告](docs/AUDIT-1.8.0.md)
+[下载 APK](https://github.com/U707T/Compressor/releases) · [更新日志](CHANGELOG.md) · [修复审计](docs/AUDIT-1.9.6-fixes.md)
 
 <img src="assets/select.jpg" alt="Screenshot 3" width="24%"/> <img src="assets/settings.jpg" alt="Screenshot 1" width="24%"/> <img src="assets/compressing.jpg" alt="Screenshot 2" width="24%"> <img src="assets/done.jpg" alt="Screenshot 4" width="24%"/>
 </div>
@@ -22,10 +22,10 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 
 ## 和上游的差异
 
-| 能力 | 上游 1.7.0 | 本 fork 1.9.0 |
+| 能力 | 上游 1.7.0 | 本 fork 1.9.6 |
 |---|---|---|
 | 批量压缩 | ❌ | ✅ **队列不限条数**、单条进度/错误、汇总页、取消与超时看门狗 |
-| 后台压缩 | 仅前台运行 | ✅ `dataSync` 前台服务 + 进度通知 + 批量时 wake lock（澎湃 OS 后台冻结对策） |
+| 后台压缩 | 仅前台运行 | ✅ `dataSync` 前台服务 + 进度通知；批量与单条导出均启用前台服务，性能模式启用时持有 wake lock |
 | 文件选择 | 系统照片选择器 / SAF | ✅ 内置文件浏览器（全盘权限 + 全选，绕开澎湃「安全访问」）+ 照片选择器 + 第三方应用选择器 |
 | 硬件性能适配 | ❌ | ✅ SoC/GPU/核心/内存识别、三档性能模式、MediaTek 编码器策略、Media3 CodecDbLite |
 | HDR → SDR | 仅 Pixel 10 | ✅ 所有设备在 H.264 目标下走 GPU tone map |
@@ -53,11 +53,10 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 
 - 从内置浏览器多选（支持**全选当前文件夹**）、照片选择器多选、第三方应用多选，或直接多选分享到 Compressor
 - **队列不限条数**，顺序执行（一次只开一路硬件编码器，避免联发科第二路 4K 会话失败）
-- 每条独立状态、失败不中断队列、保存失败保留临时文件
+- 每条独立状态、失败不中断队列；保存失败可在汇总页重试或分享，退出汇总时未保存成品保留在应用私有 `files/unsaved_batch/` 目录
 - 结束给出总节省与失败清单
-- 同名文件**按原名覆盖**（含目标名等于源视频名），自定义目录与相册两条路径都生效：
-  自定义目录先写完整 `.part` 再替换，失败时旧文件不受影响；相册先查同名条目再原地重写。
-  覆盖掉源视频时结果页会自动隐藏「删除原视频」
+- 同名文件优先保留模板生成的文件名；已有成品会在新副本完整写入后再替换。若目标会与源视频冲突、与队列中其它待压缩视频同名，或无法可靠判定，改用唯一后缀保存，绝不删除源视频或队列输入。
+  自定义目录使用临时文件与回滚名；相册通过 pending 条目写完后再替换旧成品。
 
 **性能**
 
@@ -75,9 +74,9 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 | `MANAGE_EXTERNAL_STORAGE` | 内置文件浏览器直接读文件夹，绕开系统「安全访问」弹窗 | ✅ 拒绝后自动改用照片选择器 / 第三方选择器 |
 | `READ_EXTERNAL_STORAGE`（≤ Android 12） | 旧系统上的同一能力 | ✅ |
 | `READ_MEDIA_VIDEO` / `READ_MEDIA_VISUAL_USER_SELECTED` | 照片选择器模式下读取视频信息、删除原视频 | ✅ |
-| `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_DATA_SYNC` | 批量压缩时保活并显示进度通知 | ❌（不授予则长批量可能被系统中断） |
+| `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_DATA_SYNC` | 单条与批量压缩时请求前台服务保活；批量通知显示逐条进度 | ❌（拒绝时后台长任务可能被系统中断） |
 | `POST_NOTIFICATIONS` | 显示批量进度通知 | ✅ 拒绝只是看不到通知 |
-| `WAKE_LOCK` | 批量时保持 CPU 唤醒 | ✅ |
+| `WAKE_LOCK` | 批量时及激进性能模式下的单条导出保持 CPU 唤醒 | ✅ |
 
 > 没有任何联网权限（`ACCESS_NETWORK_STATE` 在清单里被显式移除），全部处理都在本机完成。
 
@@ -167,8 +166,9 @@ app/src/main/java/compress/joshattic/us/
 
 | 文档 | 内容 |
 |---|---|
-| [`docs/AUDIT-1.8.0.md`](docs/AUDIT-1.8.0.md) | 全量代码审计 + Android 16 / HyperOS 适配审计 |
-| [`docs/AUDIT-1.7.1.md`](docs/AUDIT-1.7.1.md) | 首次全量审计（问题基线） |
+| [`docs/AUDIT-1.9.6-fixes.md`](docs/AUDIT-1.9.6-fixes.md) | 1.9.6 修复审计：逐条核对 1.9.5 问题、修复中新发现的问题、验证边界与真机清单 |
+| [`docs/AUDIT-1.8.0.md`](docs/AUDIT-1.8.0.md) | 历史：全量代码审计 + Android 16 / HyperOS 适配审计 |
+| [`docs/AUDIT-1.7.1.md`](docs/AUDIT-1.7.1.md) | 历史：首次全量审计（问题基线） |
 | [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) | 批量引擎与性能调优实现说明、真机验证清单 |
 | [`docs/COMPRESSOREDGE-COMPARISON.md`](docs/COMPRESSOREDGE-COMPARISON.md) | 与 CompressorEdge 的功能对照与引进路线 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 版本变更 |
@@ -179,7 +179,7 @@ app/src/main/java/compress/joshattic/us/
 
 - 批量是**顺序**执行，不做多路并发编码（硬件编码器实例有限，联发科尤甚）。
 - 队列本身不限条数，但**系统照片选择器**仍有平台上限（`MediaStore.getPickImagesMaxLimit()`，通常 100 左右）；要一次加更多请用内置文件浏览器（可全选整个文件夹）。
-- 单条导出 6 小时看门狗；前台服务在 Android 15+ 有 6 小时上限，超时会停止前台状态（导出继续，但可能被系统回收）。
+- 批量每条有 6 小时看门狗；单条没有看门狗。前台服务在 Android 15+ 有 6 小时上限，超时会停止前台状态（导出可能继续，但后台可靠性下降）。
 - `Android/data`、`Android/obb` 即使有全盘权限也无法列出（Android 11+ 限制）。
 - 未在 Android 17 真机验证；`targetSdk 37` 跟随上游。
 - 本 fork 未上架 Google Play（`MANAGE_EXTERNAL_STORAGE` 受限）。
@@ -190,7 +190,7 @@ app/src/main/java/compress/joshattic/us/
 ./gradlew testDebugUnitTest
 ```
 
-71 个单元测试：UI 状态与目标大小换算、文件名模板、音频处理器、硬件识别、性能调优、批量模型。批量引擎与导出管线目前依赖真机验证（见审计报告）。
+新增的回归测试覆盖 UI 状态与目标大小换算、音频码率上限、批量模型及 MediaSaver pending 条目清理。批量引擎、SAF/MediaStore provider 行为与导出管线仍需设备验证（见审计报告）。
 
 ---
 

@@ -6,10 +6,13 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import compress.joshattic.us.R
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -28,18 +31,17 @@ object MediaSaver {
     private const val SUFFIX_FALLBACK = "_"
 
     /**
-     * [copyToTree] 的结果。
+     * Result of a save operation. The source is protected from same-name
+     * collisions; [overwroteSource] remains explicit so the UI can suppress
+     * deletion only if a future destination intentionally replaces the source.
      *
-     * 比单纯返回 `String?` 多带一个「是否顶掉了源文件」的标记：按原名覆盖时，
-     * 磁盘上同名位置现在是**成品**，源视频已经不在了，界面必须据此隐藏
-     * 「删除原视频」按钮，否则删掉的是刚存好的成品。
-     *
-     * @param error null 表示成功，否则是人类可读的失败原因。
-     * @param overwroteSource 目标名与源视频同名、且确实替换掉了它。
+     * @param error null means success; otherwise a human-readable failure reason.
+     * @param overwroteSource true only when this operation actually replaced the selected source.
      */
     data class SaveResult(
         val error: String? = null,
-        val overwroteSource: Boolean = false
+        val overwroteSource: Boolean = false,
+        val savedName: String? = null
     ) {
         val isSuccess: Boolean get() = error == null
     }
@@ -58,42 +60,52 @@ object MediaSaver {
         }
 
     /**
-     * User-picked SAF folder.
-     *
-     * 同名文件**按原名覆盖**（包括目标名恰好等于源视频名的情况）。
-     *
-     * 覆盖是串行的、失败安全的，顺序固定为：
-     *
-     * 1. 先把完整内容写进 `.part` 临时文件 —— 这一步失败只丢临时文件，
-     *    目标位置上的旧文件原封不动。
-     * 2. 先尝试直接 `rename` 到目标名。很多 provider 支持「改名即覆盖」，
-     *    这样连删除都不需要，风险最低。
-     * 3. 只有当 provider 拒绝覆盖式改名时，才删掉同名旧文件再改名。
-     * 4. 若删除后改名仍然失败，把 `.part` 改成一个不冲突的名字保留下来，
-     *    并返回错误 —— 数据仍在，只是名字不同，绝不静默丢成品。
-     *
-     * 也就是说，任何时刻磁盘上都至少有一份**完整**的文件，不存在
-     * 「删了旧的、新的还没写完」的空窗。
-     *
-     * @param sourceName 源视频显示名。目标名与它相同（忽略大小写）时，
-     *        覆盖意味着源视频被替换，结果里会把 [SaveResult.overwroteSource]
-     *        置为 true，让界面隐藏「删除原视频」。
+     * User-picked SAF folder. An existing output may be replaced only after the
+     * complete temporary copy has been written. If the target could be the source
+     * video, or the name belongs to another video still queued for compression,
+     * the output is kept under a unique name instead of deleting anything.
      */
     suspend fun copyToTree(
         context: Context,
         treeUri: Uri,
         file: File,
         targetName: String,
-        sourceName: String? = null
+        sourceName: String? = null,
+        sourceUri: Uri? = null,
+        protectedSourceNames: Set<String> = emptySet()
     ): SaveResult = withContext(Dispatchers.IO) {
-        // 目标名与源视频同名 → 覆盖成功后源文件就不存在了，要通知上层。
-        val replacesSource = sourceName != null &&
-            targetName.equals(sourceName, ignoreCase = true)
         try {
             val tree = DocumentFile.fromTreeUri(context, treeUri)
             if (tree == null || !tree.canWrite()) {
                 return@withContext SaveResult("Folder not writable")
             }
+
+            // Protect the source only when the destination is its own directory;
+            // for unknown provider paths, conservatively treat a same-name hit as
+            // the source rather than risking data loss.
+            val effectiveSourceName = sourceName?.takeIf { it.isNotBlank() } ?: sourceDisplayName(context, sourceUri)
+            val sameName = effectiveSourceName != null && targetName.equals(effectiveSourceName, ignoreCase = true)
+            val normalizedProtected = protectedSourceNames
+                .map { it.trim().lowercase(Locale.US) }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            val reservedInputName = targetName.lowercase(Locale.US) in normalizedProtected
+            val sourceDir = sourceParentPath(context, sourceUri)
+            val treeDir = treeDirectoryPath(treeUri)
+            val sourceInTree = sourceDir != null && treeDir != null &&
+                sourceDir.canonicalPath == treeDir.canonicalPath
+            val protectSource = sameName && (sourceInTree || sourceDir == null || treeDir == null)
+
+            // If the source URI is a document/file from another path but the SAF
+            // provider cannot identify file identity, a same-name target remains
+            // ambiguous. Preserve it rather than attempting replacement.
+            val existing = tree.findFile(targetName)?.takeIf { it.isFile }
+            val protectAmbiguousMatch = sameName && existing != null && sourceUri?.scheme != "file" &&
+                !sourceInTree && sourceDir != null && treeDir != null
+            // Another queued video may live in this output folder; replacing it
+            // would encode the wrong data for that item and delete the user's file.
+            val protectQueuedInput = reservedInputName && existing != null
+            val mustAvoidOverwrite = protectSource || protectAmbiguousMatch || protectQueuedInput
 
             // 临时名加进程内唯一后缀，避免和用户自己叫 xxx.part 的文件撞名被误删。
             val tmpName = "${targetName.substringBeforeLast('.')}.${System.nanoTime()}.part"
@@ -118,62 +130,57 @@ object MediaSaver {
                 return@withContext SaveResult(writeError)
             }
 
-            // 第 2 步：先删同名旧文件，再把临时文件改成正式名。
-            //
-            // 这里**不能**靠「先 rename，失败再删」来偷懒：`DocumentsContract
-            // .renameDocument` 遇到重名时不会覆盖，而是把文件自动改名成
-            // `名称 (1).mp4`，并且照样返回成功。所以 renameTo() 的返回值根本
-            // 不能当「已覆盖」的证据 —— 必须先删干净，再核对实际落地文件名。
-            val existing = tree.findFile(targetName)?.takeIf { it.isFile }
-            if (existing != null && !existing.delete()) {
-                // 删不掉旧文件就绝不硬改，否则必然又生成一个「(1)」副本。
-                runCatching { tmp.delete() }
-                return@withContext SaveResult(
-                    "Could not replace the existing ${targetName}; it was left untouched"
-                )
-            }
-            if (tmp.renameTo(targetName)) {
-                // 只认「改完之后确实叫这个名字」，不认 renameTo 的返回值。
-                if (tree.findFile(targetName)?.isFile == true) {
-                    return@withContext SaveResult(overwroteSource = replacesSource)
+            if (mustAvoidOverwrite) {
+                // Never delete a source or another queued input: keep the finished
+                // encode under a clearly different name.
+                val fallbackName = uniqueName(tree, targetName)
+                if (tmp.renameTo(fallbackName) && tree.findFile(fallbackName)?.isFile == true) {
+                    return@withContext SaveResult(savedName = fallbackName)
                 }
+                runCatching { tmp.delete() }
+                return@withContext SaveResult("Rename failed; output was not saved")
             }
 
-            // 第 3 步：改名没落在目标名上（provider 可能又塞了个「(1)」副本）。
-            // 清掉这次多出来的副本，再把产物存成一个明确不冲突的名字。
-            deleteSiblingDuplicates(tree, targetName)
+            // Provider rename semantics vary: some create a numbered duplicate
+            // rather than replacing an existing destination. Avoid deleting the
+            // old entry until this output is safely named.
+            if (existing == null) {
+                if (tmp.renameTo(targetName) && tree.findFile(targetName)?.isFile == true) {
+                    return@withContext SaveResult(savedName = targetName)
+                }
+                val fallbackName = uniqueName(tree, targetName)
+                if (tmp.renameTo(fallbackName)) {
+                    return@withContext SaveResult(savedName = fallbackName)
+                }
+                runCatching { tmp.delete() }
+                return@withContext SaveResult("Rename failed; output was not saved")
+            }
+
+            // Replace transactionally using a rollback name. Never delete the
+            // previous complete file until the new temp has reached targetName.
+            val rollbackName = uniqueName(tree, "${targetName.substringBeforeLast('.', targetName)}_previous.${targetName.substringAfterLast('.', "mp4")}")
+            if (!existing.renameTo(rollbackName)) {
+                runCatching { tmp.delete() }
+                return@withContext SaveResult("Could not stage the existing ${targetName}; it was left untouched")
+            }
+            val stagedOld = tree.findFile(rollbackName)
+            val installed = tmp.renameTo(targetName) && tree.findFile(targetName)?.isFile == true
+            if (installed) {
+                stagedOld?.let { runCatching { it.delete() } }
+                return@withContext SaveResult(savedName = targetName)
+            }
+
+            // Roll back the previous file if the replacement could not be named.
+            if (stagedOld?.renameTo(targetName) == true) {
+                return@withContext SaveResult("Could not install new output; previous file was restored")
+            }
             val fallbackName = uniqueName(tree, targetName)
             if (tmp.renameTo(fallbackName)) {
-                return@withContext SaveResult("Rename failed; output saved as $fallbackName")
+                return@withContext SaveResult(savedName = fallbackName)
             }
-            runCatching { tmp.delete() }
-            SaveResult("Rename failed; output was not saved")
+            SaveResult("Replacement failed; previous file kept as $rollbackName")
         } catch (e: Exception) {
             SaveResult(e.message ?: e.javaClass.simpleName)
-        }
-    }
-
-    /**
-     * 清掉 provider 因重名自动生成的 `名称 (1).mp4` 一类副本。
-     *
-     * 只匹配系统约定的小括号形式（`name (1).ext` / `name(1).ext`）。
-     * **不**匹配 `name_1.ext` —— 那可能是用户自己的文件，不能删。
-     *
-     * 只在「改名没落在目标名上」的兜底分支里调用：此时多出来的副本是本次
-     * 操作产生的垃圾，留着只会越积越多。
-     */
-    private fun deleteSiblingDuplicates(tree: DocumentFile, targetName: String) {
-        val stem = targetName.substringBeforeLast('.', targetName)
-        val ext = if (targetName.contains('.')) ".${targetName.substringAfterLast('.')}" else ""
-        val duplicatePattern =
-            Regex("^${Regex.escape(stem)}\\s*\\(\\d+\\)${Regex.escape(ext)}$")
-        runCatching {
-            tree.listFiles().forEach { child ->
-                val childName = child.name ?: return@forEach
-                if (child.isFile && duplicatePattern.matches(childName)) {
-                    runCatching { child.delete() }
-                }
-            }
         }
     }
 
@@ -196,86 +203,218 @@ object MediaSaver {
     }
 
     /**
-     * MediaStore (Movies/Compressor) on Android 10+, app-specific folder below that.
-     *
-     * 同名文件**按原名覆盖**：先按 `RELATIVE_PATH + DISPLAY_NAME` 查已存在的记录，
-     * 命中就复用它的 URI 原地重写；没有才 `insert` 新条目。
-     *
-     * 旧实现直接 `insert`，MediaStore 遇到重名会**自动改名**成
-     * `名称 (1).mp4`，所以「覆盖」从来没生效过 —— 那是相册保存路径的行为，
-     * 和自定义 SAF 目录不是同一条链路。
-     *
-     * @param sourceName 源视频显示名；与目标名相同（忽略大小写）时说明源文件
-     *        会被替换，结果里把 [SaveResult.overwroteSource] 置为 true。
+     * MediaStore (Movies/Compressor) on Android 10+, app-specific folder below
+     * that on older releases. New bytes are written to a pending row first;
+     * an existing output is removed only after the new row is fully written.
+     * A possible source row is never replaced.
      */
     suspend fun copyToGallery(
         context: Context,
         file: File,
         targetName: String,
-        sourceName: String? = null
+        sourceName: String? = null,
+        sourceUri: Uri? = null,
+        protectedSourceNames: Set<String> = emptySet()
     ): SaveResult = withContext(Dispatchers.IO) {
+        val normalizedProtected = protectedSourceNames
+            .map { it.trim().lowercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val reservedInputName = targetName.lowercase(Locale.US) in normalizedProtected
+        val effectiveSourceName = sourceName?.takeIf { it.isNotBlank() } ?: sourceDisplayName(context, sourceUri)
+        val sameName = effectiveSourceName != null && targetName.equals(effectiveSourceName, ignoreCase = true)
+
         // Pre-Q MediaStore inserts need WRITE_EXTERNAL_STORAGE, which this app
         // deliberately does not request. Use the app-specific Movies folder instead.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return@withContext SaveResult(copyToLegacyMovies(context, file, targetName))
+            val legacyDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Compressor")
+            val sourceDir = sourceParentPath(context, sourceUri)
+            val protectSource = sameName && (sourceDir == null || runCatching {
+                sourceDir.canonicalPath == legacyDir.canonicalPath
+            }.getOrDefault(true))
+            val targetExists = File(legacyDir, targetName).exists()
+            val safeName = if (protectSource || (reservedInputName && targetExists)) {
+                uniqueLegacyName(legacyDir, targetName)
+            } else {
+                targetName
+            }
+            val error = copyToLegacyMovies(context, file, safeName)
+            return@withContext SaveResult(error = error, savedName = if (error == null) safeName else null)
         }
 
-        val replacesSource = sourceName != null &&
-            targetName.equals(sourceName, ignoreCase = true)
         val relativePath = Environment.DIRECTORY_MOVIES + "/Compressor"
         val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val galleryDir = File(Environment.getExternalStorageDirectory(), relativePath)
+        val sourceDir = sourceParentPath(context, sourceUri)
+        val sourceInGallery = sameName && sourceDir != null &&
+            sourceDir.canonicalPath == galleryDir.canonicalPath
 
-        // 先找同名旧条目：命中就复用，避免 MediaStore 自动改名成「名称 (1)」。
+        // 先找同名旧条目。命中且不是源视频时才允许替换；如果它就是源视频，
+        // 或源位置无法判断，宁可新建一个不冲突的名字，绝不原地截断源文件。
         val existing = findGalleryEntry(context, collection, relativePath, targetName)
-        if (existing != null) {
-            val overwriteError = writeGalleryEntry(context, existing, file)
-            if (overwriteError == null) {
-                return@withContext SaveResult(overwroteSource = replacesSource)
-            }
-            // 复用失败（条目失效/不可写）：退回新建，至少不让导出白费。
-            runCatching { context.contentResolver.delete(existing, null, null) }
-        }
+        val existingIsSource = existing != null && isSameMediaEntry(existing, sourceUri)
+        val protectSource = (sameName && (sourceInGallery || sourceDir == null)) || existingIsSource
+        // Another queued video may already live at this name in the gallery;
+        // replacing it would destroy that input before it is compressed.
+        val protectQueuedInput = reservedInputName && existing != null
 
+        val mustKeepDistinctName = protectSource || protectQueuedInput
+        val nameToWrite = if (mustKeepDistinctName) {
+            uniqueGalleryName(context, collection, relativePath, targetName)
+        } else {
+            targetName
+        }
+        val entryToReplace = if (!mustKeepDistinctName) existing else null
+        return@withContext insertGalleryCopy(
+            context = context,
+            collection = collection,
+            relativePath = relativePath,
+            file = file,
+            targetName = nameToWrite,
+            replace = entryToReplace,
+            finalName = if (entryToReplace != null) targetName else nameToWrite
+        )
+    }
+
+    /** Inserts a pending MediaStore row and replaces an old output after copying. */
+    private fun insertGalleryCopy(
+        context: Context,
+        collection: Uri,
+        relativePath: String,
+        file: File,
+        targetName: String,
+        replace: Uri?,
+        finalName: String
+    ): SaveResult {
         var itemUri: Uri? = null
+        var stagedOldUri: Uri? = null
+        var stagedOldName: String? = null
         try {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, targetName)
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
                 put(MediaStore.Video.Media.DATE_ADDED, System.currentTimeMillis() / 1000)
-                if (!containsKey(MediaStore.Video.Media.DATE_MODIFIED)) {
-                    put(MediaStore.Video.Media.DATE_MODIFIED, System.currentTimeMillis() / 1000)
-                }
+                put(MediaStore.Video.Media.DATE_MODIFIED, System.currentTimeMillis() / 1000)
                 put(MediaStore.Video.Media.IS_PENDING, 1)
                 put(MediaStore.Video.Media.RELATIVE_PATH, relativePath)
             }
+            val newUri = context.contentResolver.insert(collection, values)
+                ?: return SaveResult(context.getString(R.string.error_gallery_entry))
+            itemUri = newUri
 
-            itemUri = context.contentResolver.insert(collection, values)
-                ?: return@withContext SaveResult(context.getString(R.string.error_gallery_entry))
-
-            context.contentResolver.openOutputStream(itemUri)?.use { out ->
-                file.inputStream().use { input -> input.copyTo(out, COPY_BUFFER_BYTES) }
-            } ?: return@withContext SaveResult("No output stream")
-
-            // 兜底：insert 仍可能被 MediaStore 改名成「名称 (1)」。查回真实
-            // DISPLAY_NAME，若不符就再改回目标名，避免用户看到多余编号。
-            val landedName = queryDisplayName(context, itemUri)
-            if (landedName != null && landedName != targetName) {
-                val rename = ContentValues().apply {
-                    put(MediaStore.Video.Media.DISPLAY_NAME, targetName)
+            val stream = context.contentResolver.openOutputStream(newUri, "wt")
+                ?: run {
+                    runCatching { context.contentResolver.delete(newUri, null, null) }
+                    return SaveResult("No output stream")
                 }
-                runCatching { context.contentResolver.update(itemUri, rename, null, null) }
+            stream.use { out ->
+                file.inputStream().use { input -> input.copyTo(out, COPY_BUFFER_BYTES) }
             }
 
-            val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-            context.contentResolver.update(itemUri, done, null, null)
-            SaveResult(overwroteSource = replacesSource)
+            // The new file is complete. Only now is it safe to remove the old one.
+            // Keep the row pending while replacing the previous output, allowing
+            // rollback if final publication fails.
+            if (replace != null) {
+                val backupName = uniqueGalleryName(context, collection, relativePath, "${finalName.substringBeforeLast('.', finalName)}_previous.${finalName.substringAfterLast('.', "mp4")}")
+                val staged = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, backupName)
+                }
+                val stagedCount = context.contentResolver.update(replace, staged, null, null)
+                if (stagedCount <= 0) throw IllegalStateException("Could not stage previous gallery output")
+                stagedOldUri = replace
+                stagedOldName = finalName
+
+                val rename = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, finalName)
+                }
+                val renamedCount = context.contentResolver.update(newUri, rename, null, null)
+                if (renamedCount <= 0) {
+                    context.contentResolver.update(
+                        replace,
+                        ContentValues().apply { put(MediaStore.Video.Media.DISPLAY_NAME, finalName) },
+                        null,
+                        null
+                    )
+                    throw IllegalStateException("Could not name new gallery output")
+                }
+                val done = ContentValues().apply {
+                    put(MediaStore.Video.Media.IS_PENDING, 0)
+                    put(MediaStore.Video.Media.DATE_MODIFIED, System.currentTimeMillis() / 1000)
+                }
+                val published = context.contentResolver.update(newUri, done, null, null)
+                if (published <= 0) {
+                    context.contentResolver.update(
+                        replace,
+                        ContentValues().apply { put(MediaStore.Video.Media.DISPLAY_NAME, finalName) },
+                        null,
+                        null
+                    )
+                    throw IllegalStateException("Could not publish new gallery output")
+                }
+                context.contentResolver.delete(replace, null, null)
+                stagedOldUri = null
+                stagedOldName = null
+            } else {
+                if (finalName != targetName) {
+                    val rename = ContentValues().apply {
+                        put(MediaStore.Video.Media.DISPLAY_NAME, finalName)
+                    }
+                    val renamedCount = context.contentResolver.update(newUri, rename, null, null)
+                    if (renamedCount <= 0) throw IllegalStateException("Could not name new gallery output")
+                }
+                val done = ContentValues().apply {
+                    put(MediaStore.Video.Media.IS_PENDING, 0)
+                    put(MediaStore.Video.Media.DATE_MODIFIED, System.currentTimeMillis() / 1000)
+                }
+                val published = context.contentResolver.update(newUri, done, null, null)
+                if (published <= 0) throw IllegalStateException("Could not publish new gallery output")
+            }
+            return SaveResult(savedName = finalName)
         } catch (e: Exception) {
-            // Never leave a half-written pending row behind.
+            // Never leave a half-written pending row behind. If the old output
+            // was staged, restore its original display name before returning.
             if (itemUri != null) {
                 runCatching { context.contentResolver.delete(itemUri, null, null) }
             }
-            SaveResult(e.message ?: e.javaClass.simpleName)
+            if (stagedOldUri != null && stagedOldName != null) {
+                runCatching {
+                    context.contentResolver.update(
+                        stagedOldUri!!,
+                        ContentValues().apply { put(MediaStore.Video.Media.DISPLAY_NAME, stagedOldName) },
+                        null,
+                        null
+                    )
+                }
+            }
+            return SaveResult(e.message ?: e.javaClass.simpleName)
         }
+    }
+
+    /** True when [entry] is the same MediaStore row as [sourceUri]. */
+    private fun isSameMediaEntry(entry: Uri, sourceUri: Uri?): Boolean {
+        if (sourceUri == null) return false
+        if (entry == sourceUri) return true
+        val entryId = runCatching { ContentUris.parseId(entry) }.getOrNull() ?: return false
+        val sourceId = runCatching { ContentUris.parseId(sourceUri) }.getOrNull()
+        return entryId == sourceId
+    }
+
+    /** Finds a MediaStore display name that does not collide in [relativePath]. */
+    private fun uniqueGalleryName(
+        context: Context,
+        collection: Uri,
+        relativePath: String,
+        targetName: String
+    ): String {
+        var candidate = targetName
+        var counter = 2
+        while (findGalleryEntry(context, collection, relativePath, candidate) != null) {
+            val stem = targetName.substringBeforeLast('.', targetName)
+            val ext = if (targetName.contains('.')) ".${targetName.substringAfterLast('.')}" else ""
+            candidate = "${stem}$SUFFIX_FALLBACK$counter$ext"
+            counter++
+        }
+        return candidate
     }
 
     /**
@@ -303,9 +442,9 @@ object MediaSaver {
             )?.let { return ContentUris.withAppendedId(collection, it) }
         }
 
-        // 第二轮：放宽到同名前缀，再按目录名过滤（RELATIVE_PATH 末尾为
-        // `Compressor/` 或 `Compressor` 才算命中）。
-        val folderName = relativePath.substringAfterLast('/')
+        // Second pass handles provider differences in casing and trailing slash,
+        // but still requires the full directory path to match. Comparing only the
+        // last folder name could select and overwrite a source in DCIM/Compressor.
         return try {
             context.contentResolver.query(
                 collection,
@@ -323,10 +462,7 @@ object MediaSaver {
                     } else {
                         null
                     }
-                    val inFolder = storedPath == null ||
-                        storedPath.trimEnd('/').substringAfterLast('/')
-                            .equals(folderName, ignoreCase = true)
-                    if (inFolder) {
+                    if (relativePathsMatch(relativePath, storedPath)) {
                         return ContentUris.withAppendedId(collection, cursor.getLong(idIndex))
                     }
                 }
@@ -335,6 +471,17 @@ object MediaSaver {
         } catch (_: Exception) {
             null
         }
+    }
+
+    /** Full-path comparison tolerant of case, slash style, repeated, and trailing slashes. */
+    internal fun relativePathsMatch(expected: String, actual: String?): Boolean {
+        if (actual.isNullOrBlank()) return false
+        fun normalize(path: String): String = path
+            .replace('\\', '/')
+            .split('/')
+            .filter { it.isNotBlank() }
+            .joinToString("/") { it.lowercase(Locale.US) }
+        return normalize(expected) == normalize(actual)
     }
 
     /** 跑一条只查 `_ID` 的查询，返回第一条命中的 id。 */
@@ -364,21 +511,23 @@ object MediaSaver {
         }
     }
 
-    /** 查某个 MediaStore 条目当前的 DISPLAY_NAME。 */
-    private fun queryDisplayName(context: Context, uri: Uri): String? {
+    /** Resolve the source's filename when the caller could not provide one. */
+    private fun sourceDisplayName(context: Context, sourceUri: Uri?): String? {
+        if (sourceUri == null) return null
         return try {
-            context.contentResolver.query(
-                uri,
-                arrayOf(MediaStore.Video.Media.DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val index = cursor.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
-                    if (index != -1 && !cursor.isNull(index)) cursor.getString(index) else null
-                } else {
+            if (sourceUri.scheme.equals("file", ignoreCase = true)) {
+                File(sourceUri.path ?: return null).name
+            } else {
+                context.contentResolver.query(
+                    sourceUri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
                     null
+                )?.use { cursor ->
+                    if (!cursor.moveToFirst()) return null
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index == -1 || cursor.isNull(index)) null else cursor.getString(index)
                 }
             }
         } catch (_: Exception) {
@@ -387,51 +536,128 @@ object MediaSaver {
     }
 
     /**
-     * 覆盖写一个已存在的 MediaStore 条目。
+     * Resolves the parent directory of a source URI.
      *
-     * 用 `"wt"`（truncate）打开，否则旧文件更长时会留下尾巴；写完把
-     * `IS_PENDING` 复位并刷新 `DATE_MODIFIED`，让相册重新读取。
+     * Handles file URIs, SAF document URIs (`primary:DCIM/Camera/foo.mp4`) and
+     * MediaStore URIs (via `RELATIVE_PATH`). Returns null when the location
+     * cannot be determined, which callers treat conservatively as "may be the
+     * source".
      */
-    private fun writeGalleryEntry(context: Context, uri: Uri, file: File): String? {
+    private fun sourceParentPath(context: Context, sourceUri: Uri?): File? {
+        if (sourceUri == null) return null
         return try {
-            val pending = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 1) }
-            context.contentResolver.update(uri, pending, null, null)
-            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                file.inputStream().use { input -> input.copyTo(out, COPY_BUFFER_BYTES) }
-            } ?: return "No output stream"
-            val done = ContentValues().apply {
-                put(MediaStore.Video.Media.IS_PENDING, 0)
-                put(MediaStore.Video.Media.DATE_MODIFIED, System.currentTimeMillis() / 1000)
+            when (sourceUri.scheme?.lowercase(Locale.US)) {
+                "file" -> File(sourceUri.path ?: return null).parentFile?.canonicalFile
+                "content" -> {
+                    val documentId = runCatching {
+                        DocumentsContract.getDocumentId(sourceUri)
+                    }.getOrNull()
+                    val documentFile = documentId?.let(::documentIdToFile)
+                    if (documentFile != null) {
+                        documentFile.parentFile?.canonicalFile
+                    } else {
+                        queryRelativePath(context, sourceUri)
+                            ?.let { File(Environment.getExternalStorageDirectory(), it).canonicalFile }
+                    }
+                }
+                else -> null
             }
-            context.contentResolver.update(uri, done, null, null)
+        } catch (_: Exception) {
             null
-        } catch (e: Exception) {
-            e.message ?: e.javaClass.simpleName
         }
     }
 
-    /** Android 10 以下的兜底：写到应用专属 Movies 目录，同名直接覆盖。 */
-    private fun copyToLegacyMovies(context: Context, file: File, targetName: String): String? {
+    /** Resolves the directory represented by an `OpenDocumentTree` URI. */
+    private fun treeDirectoryPath(treeUri: Uri): File? {
         return try {
-            val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Compressor")
+            documentIdToFile(DocumentsContract.getTreeDocumentId(treeUri))?.canonicalFile
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** `primary:DCIM/Camera` -> `/storage/emulated/0/DCIM/Camera`; other volumes return null. */
+    private fun documentIdToFile(documentId: String): File? {
+        val volume = documentId.substringBefore(':', "")
+        val path = documentId.substringAfter(':', "")
+        if (volume != "primary" || path.isBlank()) return null
+        return File(Environment.getExternalStorageDirectory(), path)
+    }
+
+    private fun queryRelativePath(context: Context, uri: Uri): String? {
+        return try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return null
+                val index = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                if (index == -1 || cursor.isNull(index)) null else cursor.getString(index)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Returns a free filename in a legacy output directory. */
+    private fun uniqueLegacyName(dir: File, name: String): String {
+        val stem = name.substringBeforeLast('.', name)
+        val ext = if (name.contains('.')) ".${name.substringAfterLast('.')}" else ""
+        var candidate = name
+        var counter = 2
+        while (File(dir, candidate).exists()) {
+            candidate = "${stem}_$counter$ext"
+            counter++
+        }
+        return candidate
+    }
+
+    /** Android 10 以下的兜底：写到应用专属 Movies 目录。 */
+    private fun copyToLegacyMovies(context: Context, file: File, targetName: String): String? {
+        val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Compressor")
+        val target = File(dir, targetName)
+        val tmp = File(dir, ".${target.name}.${System.nanoTime()}.part")
+        var committed = false
+        try {
             if (!dir.exists() && !dir.mkdirs()) return "Cannot create ${dir.absolutePath}"
-            // 先写临时文件再改名，避免覆盖过程中失败留下半截文件。
-            val target = File(dir, targetName)
-            val tmp = File(dir, "$targetName.part")
             file.inputStream().use { input ->
                 tmp.outputStream().use { out -> input.copyTo(out, COPY_BUFFER_BYTES) }
             }
-            if (target.exists() && !target.delete()) {
-                runCatching { tmp.delete() }
-                return "Could not replace ${target.name}"
+
+            val backup = if (target.exists()) {
+                val backupName = uniqueLegacyName(dir, "${target.nameWithoutExtension}_previous.${target.extension.ifBlank { "mp4" }}")
+                File(dir, backupName).also {
+                    if (!target.renameTo(it)) {
+                        return "Could not stage previous output ${target.name}"
+                    }
+                }
+            } else {
+                null
             }
+
             if (!tmp.renameTo(target)) {
-                runCatching { tmp.delete() }
-                return "Could not finalise ${target.name}"
+                val restored = backup == null || backup.renameTo(target)
+                return if (restored) {
+                    "Could not finalise ${target.name}; previous output was restored"
+                } else {
+                    "Could not finalise ${target.name}; previous output remains at ${backup?.name}"
+                }
             }
-            null
+            committed = true
+            if (backup != null && !backup.delete()) {
+                // New output is complete and correctly named; a stale backup is
+                // harmless and safer than reporting the successful save as failed.
+            }
+            return null
         } catch (e: Exception) {
-            e.message ?: e.javaClass.simpleName
+            return e.message ?: e.javaClass.simpleName
+        } finally {
+            // A uniquely named partial left behind after ENOSPC/provider failure
+            // would accumulate across retries and consume the space needed to fix it.
+            if (!committed) runCatching { tmp.delete() }
         }
     }
 }

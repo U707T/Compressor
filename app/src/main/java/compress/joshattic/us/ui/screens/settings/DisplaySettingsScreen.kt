@@ -709,8 +709,13 @@ fun DisplaySettingsScreen(
                                                         onDragEnd = {
                                                             if (dropTargetRect?.contains(draggingOffset) == true) {
                                                                 haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                                                // Insert at the end of the segments list
-                                                                onInsertFilenameTokenAt(state.filenameSegments.size, chip.key)
+                                                                // Insert where the chip was released, not always at the end.
+                                                                val insertAt = if (segmentRects.isEmpty()) {
+                                                                    state.filenameSegments.size
+                                                                } else {
+                                                                    findInsertIndex(draggingOffset, segmentRects)
+                                                                }
+                                                                onInsertFilenameTokenAt(insertAt, chip.key)
                                                             }
                                                             draggingTokenKey = null
                                                         },
@@ -1008,6 +1013,20 @@ private fun findClosestSegmentIndex(offset: Offset, rects: Map<Int, Rect>): Int 
         }
     }
     return closest
+}
+
+/**
+ * Index at which a palette chip should be inserted for a release at [offset].
+ * Dropping on the right half of a chip inserts after it, left half before it.
+ */
+private fun findInsertIndex(offset: Offset, rects: Map<Int, Rect>): Int {
+    if (rects.isEmpty()) return 0
+    val closest = rects.minByOrNull { (_, rect) ->
+        val dx = offset.x - rect.center.x
+        val dy = offset.y - rect.center.y
+        dx * dx + dy * dy
+    } ?: return 0
+    return if (offset.x > closest.value.center.x) closest.key + 1 else closest.key
 }
 
 @Composable

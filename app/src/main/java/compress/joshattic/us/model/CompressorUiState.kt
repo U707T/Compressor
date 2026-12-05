@@ -134,13 +134,17 @@ data class CompressorUiState(
 
     val batchCurrentItem: BatchItem?
         get() = batchItems.getOrNull(batchCurrentItemIndex)
-    /** Short side -> output height, honouring portrait sources. */
+    /** Short side -> output height, honouring portrait sources and never upscaling. */
     fun heightForShortSide(shortSide: Int): Int {
         if (originalWidth <= 0 || originalHeight <= 0) return originalHeight
+        // A target "short side" is a cap, not a request to enlarge. Without this
+        // clamp a 720x1280 portrait video sent through the 1080p preset became
+        // 1080x1920 (upscaled, slower and larger) instead of staying at 1280.
+        val cappedShortSide = minOf(shortSide, minOf(originalWidth, originalHeight))
         return if (originalHeight > originalWidth) {
-            ((shortSide.toLong() * originalHeight + originalWidth - 1) / originalWidth).toInt()
+            ((cappedShortSide.toLong() * originalHeight + originalWidth - 1) / originalWidth).toInt()
         } else {
-            minOf(shortSide, originalHeight)
+            cappedShortSide
         }
     }
 
@@ -291,7 +295,13 @@ data class CompressorUiState(
         get() = formatFileSize(currentOutputSize)
 
     fun autoAdjust(targetMb: Float, lockAudioBitrate: Boolean = false, allowUpward: Boolean = true): CompressorUiState {
-        var state = this
+        // A configured audio bitrate above the source can never improve quality.
+        // Clamp before any size maths so the UI selection and the export agree.
+        var state = if (originalAudioBitrate > 0 && audioBitrate > originalAudioBitrate) {
+            copy(audioBitrate = originalAudioBitrate)
+        } else {
+            this
+        }
         val audioLocked = lockAudioBitrate || audioBitrateLocked
         val incomingAudioBitrate = audioBitrate
         var attempts = 0
@@ -414,13 +424,16 @@ data class CompressorUiState(
             }
             
              if (!audioLocked) {
-                 // 3. Try to increase Audio Bitrate (never above the value entering this adjustment)
-                 val maxAudio = if (incomingAudioBitrate > 0) {
-                     incomingAudioBitrate
-                 } else if (state.originalAudioBitrate > 0) {
-                     state.originalAudioBitrate
-                 } else {
-                     320_000
+                 // 3. Try to increase Audio Bitrate (never above the value entering this adjustment,
+                 // and never above the source bitrate — re-encoding 96k audio at 320k only wastes
+                 // the size budget and can push the video resolution down).
+                 val maxAudio = when {
+                     incomingAudioBitrate > 0 -> incomingAudioBitrate
+                     state.originalAudioBitrate > 0 -> state.originalAudioBitrate
+                     else -> 320_000
+                 }.let { requested ->
+                     if (state.originalAudioBitrate > 0) minOf(requested, state.originalAudioBitrate)
+                     else requested
                  }
                  if (state.audioBitrate < maxAudio) {
                      val nextAudio = when {

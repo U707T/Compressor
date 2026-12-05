@@ -29,14 +29,12 @@ data class EncoderTuning(
     val operatingRateHint: Int = 0,
     /** MediaFormat "priority" = 0 (realtime) when true. */
     val realtimePriority: Boolean = false,
-    /** Hold a partial wake lock while a batch is running. */
+    /** Hold a partial wake lock during a protected export. */
     val holdWakeLock: Boolean = false,
     /** Run exports inside a dataSync foreground service. */
     val useForegroundService: Boolean = true,
     /** Let Media3 apply its per-chipset encoder database. */
     val useCodecDbLite: Boolean = true,
-    /** Raise the priority of the copy/save worker threads. */
-    val boostIoThreadPriority: Boolean = false,
     /** Prefer CBR when the encoder supports it (MediaTek uses VBR). */
     val preferCbr: Boolean = false,
     /** Probe the next batch item while the current one is encoding. */
@@ -47,8 +45,7 @@ data class EncoderTuning(
     val isAggressive: Boolean = false
 ) {
     val hasAnyHint: Boolean
-        get() = operatingRateHint > 0 || realtimePriority || holdWakeLock ||
-            boostIoThreadPriority || preferCbr
+        get() = operatingRateHint > 0 || realtimePriority || holdWakeLock || preferCbr
 }
 
 object PerformanceTuning {
@@ -84,7 +81,6 @@ object PerformanceTuning {
             holdWakeLock = aggressive,
             useForegroundService = true,
             useCodecDbLite = true,
-            boostIoThreadPriority = aggressive,
             // MediaTek VBR workaround (see DeviceWorkarounds): never force CBR.
             preferCbr = aggressive && !profile.isMediaTek,
             prefetchNextItem = true,

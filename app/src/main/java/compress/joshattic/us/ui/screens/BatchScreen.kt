@@ -68,7 +68,10 @@ fun BatchScreen(
     onCancel: () -> Unit,
     onDismiss: () -> Unit,
     onRemoveItem: (Int) -> Unit,
-    onAddMore: (() -> Unit)? = null
+    onAddMore: (() -> Unit)? = null,
+    onRetryFailed: (Int) -> Unit = {},
+    onShareFailed: (String) -> Unit = {},
+    onDismissError: () -> Unit = {}
 ) {
     val haptics = LocalHapticFeedback.current
     val summary = state.batchSummary
@@ -88,6 +91,7 @@ fun BatchScreen(
                 },
                 navigationIcon = {
                     IconButton(
+                        enabled = state.batchItems.none { it.status == BatchItemStatus.SAVING },
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onDismiss()
@@ -107,14 +111,20 @@ fun BatchScreen(
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             if (summary != null) {
-                BatchSummaryContent(state = state, onDone = onDismiss)
+                BatchSummaryContent(
+                    state = state,
+                    onDone = onDismiss,
+                    onRetryFailed = onRetryFailed,
+                    onShareFailed = onShareFailed
+                )
             } else {
                 BatchQueueContent(
                     state = state,
                     onStart = onStart,
                     onCancel = onCancel,
                     onRemoveItem = onRemoveItem,
-                    onAddMore = onAddMore
+                    onAddMore = onAddMore,
+                    onDismissError = onDismissError
                 )
             }
         }
@@ -127,7 +137,8 @@ private fun BatchQueueContent(
     onStart: () -> Unit,
     onCancel: () -> Unit,
     onRemoveItem: (Int) -> Unit,
-    onAddMore: (() -> Unit)?
+    onAddMore: (() -> Unit)?,
+    onDismissError: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
     Column(modifier = Modifier.fillMaxSize()) {
@@ -193,6 +204,30 @@ private fun BatchQueueContent(
         }
 
         Spacer(Modifier.height(12.dp))
+
+        if (state.error != null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.errorContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 14.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = state.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onDismissError) {
+                        Text(stringResource(R.string.dismiss))
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
 
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -389,11 +424,15 @@ private fun batchItemSubtitle(item: BatchItem): String {
 @Composable
 private fun BatchSummaryContent(
     state: CompressorUiState,
-    onDone: () -> Unit
+    onDone: () -> Unit,
+    onRetryFailed: (Int) -> Unit,
+    onShareFailed: (String) -> Unit
 ) {
     val summary = state.batchSummary ?: return
     val haptics = LocalHapticFeedback.current
-    val failedItems = state.batchItems.filter { it.status == BatchItemStatus.FAILED }
+    val failedItems = state.batchItems.withIndex()
+        .filter { it.value.status == BatchItemStatus.FAILED }
+        .toList()
 
     Column(
         modifier = Modifier
@@ -484,13 +523,36 @@ private fun BatchSummaryContent(
                         color = MaterialTheme.colorScheme.error
                     )
                     Spacer(Modifier.height(8.dp))
-                    failedItems.forEach { item ->
-                        Text(
-                            text = "${item.displayName}: ${item.error ?: ""}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 2.dp)
-                        )
+                    failedItems.forEach { (index, item) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${item.displayName}: ${item.error ?: ""}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (item.pendingOutputPath != null) {
+                                TextButton(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onRetryFailed(index)
+                                    }
+                                ) {
+                                    Text(stringResource(R.string.batch_retry_save))
+                                }
+                                TextButton(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onShareFailed(item.pendingOutputPath)
+                                    }
+                                ) {
+                                    Text(stringResource(R.string.batch_share_output))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -504,7 +566,8 @@ private fun BatchSummaryContent(
                 onDone()
             },
             modifier = Modifier.fillMaxWidth().height(52.dp),
-            shape = RoundedCornerShape(26.dp)
+            shape = RoundedCornerShape(26.dp),
+            enabled = state.batchItems.none { it.status == BatchItemStatus.SAVING }
         ) {
             Text(stringResource(R.string.batch_done), fontWeight = FontWeight.Bold)
         }

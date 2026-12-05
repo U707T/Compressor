@@ -1,0 +1,5 @@
+Compressor 1.9.0 expands batch compression and file browsing:
+
+- Batch queues no longer have an application-level 50-video limit; execution remains sequential, with a per-item watchdog and wake-lock renewal.
+- The built-in browser can select or clear all videos in the current folder.
+- Temporary-file names are unique, and output names matching the source are protected with a distinct output name.

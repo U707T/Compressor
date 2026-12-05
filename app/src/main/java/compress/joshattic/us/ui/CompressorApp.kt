@@ -287,7 +287,14 @@ fun CompressorApp(viewModel: CompressorViewModel) {
 
     val openDocumentTreeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            viewModel.setCustomOutputFolder(context, uri)
+            val saved = viewModel.setCustomOutputFolder(context, uri)
+            if (!saved) {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.error_output_folder),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
     
@@ -393,7 +400,10 @@ fun CompressorApp(viewModel: CompressorViewModel) {
                             }
                         } else {
                             null
-                        }
+                        },
+                        onRetryFailed = { viewModel.retryBatchSave(context, it) },
+                        onShareFailed = { path -> shareVideo(Uri.fromFile(File(path))) },
+                        onDismissError = { viewModel.clearError() }
                     )
                 }
                 "compressing" -> {

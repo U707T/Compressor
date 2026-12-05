@@ -1,0 +1,3 @@
+Compressor 1.9.1 makes fallback output filenames readable:
+
+- Replaces the timestamp-based collision suffix with the `_Compressed` suffix so fallback files are easier to identify.

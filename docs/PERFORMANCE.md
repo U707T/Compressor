@@ -34,8 +34,9 @@ Per item:
 Cancellation completes the pending deferred with `false`, so a cancelled item can
 never leave the queue awaiting a result.
 
-**Limits:** 50 items per batch, 6 h per item (`BatchLimits`). The wake lock uses
-the same ceiling so it cannot leak indefinitely.
+**Limits:** The batch queue has no application-level item limit; each item has a
+6 h watchdog (`BatchLimits`). The wake lock uses the same per-acquisition ceiling
+and is renewed before each item so it cannot leak indefinitely.
 
 ## Hardware detection
 

@@ -1,0 +1,8 @@
+Compressor 1.8.1 fixes several batch and selection regressions:
+
+- A new share/open request during an export is rejected after cancelling the active operation, preventing names, output and delete-original actions from being associated with different videos.
+- Unreadable batch items are marked failed rather than re-encoding the previous item.
+- Single-item unreadable-video errors are shown on the empty screen.
+- Original-video deletion visibility follows the selected URI's actual permissions.
+- SAF output uses a temporary copy so a failed write does not destroy the previous output.
+- “Add more videos” appends to the batch queue.

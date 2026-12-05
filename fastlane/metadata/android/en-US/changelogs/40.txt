@@ -1,0 +1,4 @@
+Compressor 1.9.4 improves same-name provider handling:
+
+- SAF rename results are checked against the actual destination name because some providers create numbered copies instead of replacing.
+- MediaStore lookup handles path formatting differences across Android providers.

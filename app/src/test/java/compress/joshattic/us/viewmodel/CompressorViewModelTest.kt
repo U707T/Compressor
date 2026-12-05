@@ -440,6 +440,31 @@ class CompressorViewModelTest {
     }
 
     @Test
+    fun applyPreset_keepsDefaultMuteAndClampsSourceAudioRate() {
+        val initial = viewModel.uiState.value.copy(
+            originalWidth = 720,
+            originalHeight = 1280,
+            originalSize = 20L * 1024 * 1024,
+            originalAudioBitrate = 96_000,
+            audioBitrate = 128_000,
+            removeAudio = true
+        )
+        val stateField = CompressorViewModel::class.java.getDeclaredField("_uiState").apply {
+            isAccessible = true
+        }
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = stateField.get(viewModel) as kotlinx.coroutines.flow.MutableStateFlow<CompressorUiState>
+        stateFlow.value = initial
+
+        viewModel.applyPreset(QualityPreset.HIGH)
+        val result = viewModel.uiState.value
+
+        assertTrue("Quality presets must not override the user's mute choice", result.removeAudio)
+        assertEquals(96_000, result.audioBitrate)
+        assertEquals(1280, result.targetResolutionHeight)
+    }
+
+    @Test
     fun testVideoPickerMode() {
         // Default is the built-in browser (no system picker / HyperOS secure access).
         assertEquals(VideoPickerMode.FILE_BROWSER, viewModel.uiState.value.videoPickerMode)

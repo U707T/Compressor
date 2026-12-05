@@ -31,16 +31,9 @@ jobs:
 
             const issue3TopicPatterns = [
               /#3\b|issue\s*#?3\b|issues\/3\b/i,
-              // OEM-related WontFix
-              /in-app\s*(file\s*)?picker/i,
-              /file\s*browser/i,
-              /background\s*compress/i,
-              /background\s*encod/i,
-              /screen[\s-]off\s*encod/i,
-              /compress\s*(in\s*)?(the\s*)?background/i,
-              /save\s*to\s*photos/i,
-              /muxer\s*error/i,
-              // Out-of-scope features
+              // Out-of-scope features (this fork already ships in-app picker,
+              // background/batch compression and gallery saving — do not close
+              // real bug reports about them).
               /image\s*compress/i,
               /photo\s*compress/i,
               /compress(ing)?\s*(an?\s*)?(image|photo)s?/i,
@@ -48,9 +41,6 @@ jobs:
               /audio\s*extract/i,
               /extract(ing)?\s*audio/i,
               /compress(ing)?\s*audio/i,
-              /batch\s*(video\s*)?compress/i,
-              /bulk\s*(video\s*)?compress/i,
-              /compress(ing)?\s*multiple\s*video/i,
               /video\s*to\s*gif/i,
               /gif\s*convers/i,
               /convert\s*(video\s*)?to\s*gif/i,

@@ -1,0 +1,10 @@
+Compressor 1.9.6 fixes batch, output-safety, and settings regressions:
+
+- A multi-video share can no longer replace a running batch queue or start a second encoder runner.
+- Cancelling an export now also cancels its preparation step, so no encoder starts afterwards.
+- Portrait presets never upscale, quality presets keep the mute setting, and audio output is capped at the source bitrate.
+- SAF, gallery and legacy Movies saves never delete a source video or another queued input; same-name outputs are replaced only after the new copy is fully written.
+- Gallery lookups compare the full relative path, so DCIM/Compressor is no longer mistaken for Movies/Compressor.
+- Failed batch saves can be retried or shared from the summary; unsaved outputs are kept in app-private storage, even when saving is cancelled.
+- Single-item exports now use the foreground service and optional wake lock.
+- Corrected permission/queue-limit text in all translations, narrowed FileProvider paths and backup scope, and fixed manual release tag handling.

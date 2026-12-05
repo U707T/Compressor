@@ -256,8 +256,8 @@
     <string name="permission_screen_subtitle">Esta versión incluye nuevas funciones como eliminar el vídeo original y conservar el nombre de archivo original, que necesitan tu permiso para funcionar.</string>
     <string name="permission_card_videos_title">Acceder a la galería</string>
     <string name="permission_card_videos_desc">Solo accede a los metadatos de los vídeos para identificar los nombres de archivo originales y eliminar los vídeos originales cuando lo pidas.</string>
-    <string name="permission_card_storage_title">Sigue sin acceder al almacenamiento del teléfono</string>
-    <string name="permission_card_storage_desc">Compressor no tiene acceso a tus fotos personales, documentos, descargas ni a ningún otro archivo.</string>
+    <string name="permission_card_storage_title">El acceso a todos los archivos es opcional</string>
+    <string name="permission_card_storage_desc">El explorador integrado necesita acceso a todos los archivos para mostrar carpetas. Compressor procesa solo los vídeos que eliges; no se suben ni comparten archivos automáticamente.</string>
     <string name="permission_card_network_title">Sigue sin acceder a internet</string>
     <string name="permission_card_network_desc">Compressor no tiene acceso a la red. Todo ocurre 100 % sin conexión y de forma privada en tu dispositivo.</string>
     <string name="permission_screen_footer">No tienes que conceder permiso si no quieres. Si decides no hacerlo, Compressor seguirá funcionando como antes. Puedes cambiarlo en cualquier momento en Ajustes.</string>

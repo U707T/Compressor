@@ -1,0 +1,3 @@
+Compressor 1.9.3 fixes duplicate names when saving to Photos:
+
+- The app now finds an existing video in Movies/Compressor and replaces its output instead of creating repeated “(1)” copies.

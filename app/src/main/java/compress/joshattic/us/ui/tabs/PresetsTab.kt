@@ -74,9 +74,10 @@ fun PresetsTab(state: CompressorUiState, viewModel: CompressorViewModel) {
         
         presets.forEach { (preset, title, sub) ->
             val selected = state.activePreset == preset
+            val sourceShortSide = minOf(state.originalWidth, state.originalHeight)
             val isEnabled = when(preset) {
-                QualityPreset.MEDIUM -> state.originalHeight >= 1080 
-                QualityPreset.LOW -> state.originalHeight >= 720
+                QualityPreset.MEDIUM -> sourceShortSide >= 1080
+                QualityPreset.LOW -> sourceShortSide >= 720
                 else -> true
             }
 
