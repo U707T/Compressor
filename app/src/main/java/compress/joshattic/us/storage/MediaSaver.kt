@@ -23,15 +23,15 @@ object MediaSaver {
 
     private const val COPY_BUFFER_BYTES = 1024 * 1024
 
-    /** 极端兜底（删了旧文件仍改不回原名）时追加的数字后缀前缀。 */
+    /** 极端兜底（删了旧文件仍改不回原名）时追加的数字后缀。 */
     private const val SUFFIX_FALLBACK = "_"
 
     /**
      * [copyToTree] 的结果。
      *
-     * 比单纯返回 `String?` 多带一个「是否顶掉了源文件」的标记：
-     * 按原名覆盖时，磁盘上同名位置现在是**成品**，源视频已经不在了，
-     * 界面必须据此隐藏「删除原视频」按钮，否则删的是刚存好的成品。
+     * 比单纯返回 `String?` 多带一个「是否顶掉了源文件」的标记：按原名覆盖时，
+     * 磁盘上同名位置现在是**成品**，源视频已经不在了，界面必须据此隐藏
+     * 「删除原视频」按钮，否则删掉的是刚存好的成品。
      *
      * @param error null 表示成功，否则是人类可读的失败原因。
      * @param overwroteSource 目标名与源视频同名、且确实替换掉了它。
@@ -130,7 +130,7 @@ object MediaSaver {
             }
 
             // 第 4 步：删了也改不回去，保留完整产物，别让用户白等一场导出。
-            val fallbackName = uniqueName(tree, targetName, SUFFIX_FALLBACK)
+            val fallbackName = uniqueName(tree, targetName)
             if (tmp.renameTo(fallbackName)) {
                 return@withContext SaveResult("Rename failed; output saved as $fallbackName")
             }
@@ -142,20 +142,19 @@ object MediaSaver {
     }
 
     /**
-     * 生成一个在同目录里不冲突的名字：`abc.mp4` + `_2`
-     * → `abc_2.mp4`；若已存在则 `abc_3.mp4` …
+     * 生成一个在同目录里不冲突的名字：`abc.mp4` → `abc_2.mp4`，
+     * 已存在则 `abc_3.mp4` …
      *
      * 只在「删了旧文件仍然改不回原名」这种异常兜底时用到。
      */
-    private fun uniqueName(tree: DocumentFile, name: String, suffix: String): String {
+    private fun uniqueName(tree: DocumentFile, name: String): String {
         val stem = name.substringBeforeLast('.', name)
         val ext = if (name.contains('.')) ".${name.substringAfterLast('.')}" else ""
         var counter = 2
-        var candidate = "$stem$suffix$counter$ext"
-        // 上限只是防御：正常情况一两次就命中空位。
+        var candidate = "$stem$SUFFIX_FALLBACK$counter$ext"
         while (counter < 1000 && tree.findFile(candidate) != null) {
             counter++
-            candidate = "$stem$suffix$counter$ext"
+            candidate = "$stem$SUFFIX_FALLBACK$counter$ext"
         }
         return candidate
     }
