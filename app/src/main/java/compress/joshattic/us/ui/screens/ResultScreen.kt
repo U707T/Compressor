@@ -281,7 +281,11 @@ fun ResultScreen(
             )
         }
 
-        val canShowDelete = (state.saveSuccess || state.hasShared || state.isOriginalDeleted) &&
+        // 输出可能按原名覆盖了源视频本身（自定义目录 + 文件名模板不含额外后缀）。
+        // 这种情况下「删除原视频」删的就是刚存好的成品，必须隐藏按钮。
+        val outputReplacedSource = state.outputOverwroteSource
+        val canShowDelete = !outputReplacedSource &&
+                (state.saveSuccess || state.hasShared || state.isOriginalDeleted) &&
                 state.selectedUri != null &&
                 canDeleteSelectedVideo(context, state.selectedUri)
         var showDeleteConfirmDialog by remember { mutableStateOf(false) }

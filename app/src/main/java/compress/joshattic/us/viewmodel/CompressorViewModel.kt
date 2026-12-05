@@ -451,6 +451,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     error = null,
                     errorLog = null,
                     saveSuccess = false,
+                    outputOverwroteSource = false,
                     saveError = null,
                     isSaving = false,
                     isOriginalDeleted = false,
@@ -1423,6 +1424,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 error = null,
                 errorLog = null,
                 saveSuccess = false,
+                outputOverwroteSource = false,
                 isSaving = false,
                 isOriginalDeleted = false,
                 isDeletingOriginal = false,
@@ -1490,6 +1492,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     isCompressing = false,
                     progress = 0f,
                     saveSuccess = false,
+                    outputOverwroteSource = false,
                     saveError = null,
                     isSaving = false,
                     error = null,
@@ -1833,6 +1836,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 errorLog = null,
                 compressedUri = null,
                 saveSuccess = false,
+                outputOverwroteSource = false,
                 isSaving = false,
                 warnings = plan.warnings + additionalWarnings
             )
@@ -2382,23 +2386,24 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
 
         val treeUri = state.customOutputTreeUri
         if (!treeUri.isNullOrBlank()) {
-            // 传源文件名：输出目录万一就是源视频所在目录，且文件名模板去掉了
-            // `compressed` 后缀，目标名会和源视频同名 —— 必须避让，不能覆盖源文件。
-            val treeError = MediaSaver.copyToTree(
-                context,
-                Uri.parse(treeUri),
-                file,
-                name,
-                sourceName = state.originalName
+            // 按原名覆盖（含目标名等于源视频名的情况）：copyToTree 内部是
+            // 「先写完整 .part → 再替换」，失败时旧文件不受影响。
+            val result = MediaSaver.copyToTree(
+                context, Uri.parse(treeUri), file, name, sourceName = state.originalName
             )
-            if (treeError == null) return null
+            if (result.isSuccess) return null
             // A broken SAF folder must not lose a finished export: fall back to the gallery.
             return MediaSaver.copyToGallery(context, file, name)
         }
         return MediaSaver.copyToGallery(context, file, name)
     }
 
-    private fun runSave(block: suspend (File, String) -> String?) {
+    /**
+     * 保存成品。返回 (错误信息, 是否顶掉了源视频)。
+     *
+     * 走自定义 SAF 目录时会带回「是否覆盖源文件」的标记，其余出口不会覆盖源文件。
+     */
+    private fun runSave(block: suspend (File, String) -> MediaSaver.SaveResult) {
         val currentState = _uiState.value
         if (currentState.isSaving) return
         val compressedUri = currentState.compressedUri ?: return
@@ -2408,8 +2413,10 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             val path = compressedUri.path
             val file = if (path != null) File(path) else null
-            val errorMessage = if (file == null || !file.exists()) {
-                getApplication<Application>().getString(R.string.error_file_lost)
+            val result = if (file == null || !file.exists()) {
+                MediaSaver.SaveResult(
+                    getApplication<Application>().getString(R.string.error_file_lost)
+                )
             } else {
                 block(file, compressedOutputFileName(currentState))
             }
@@ -2418,8 +2425,9 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update {
                 it.copy(
                     isSaving = false,
-                    saveSuccess = errorMessage == null,
-                    saveError = errorMessage?.let { message ->
+                    saveSuccess = result.isSuccess,
+                    outputOverwroteSource = result.overwroteSource,
+                    saveError = result.error?.let { message ->
                         getApplication<Application>().getString(R.string.error_save_failed, message)
                     }
                 )
@@ -2428,7 +2436,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun saveToUri(context: Context, targetUri: Uri) {
-        runSave { file, _ -> MediaSaver.copyToUri(context, targetUri, file) }
+        // CreateDocument 的目标是用户当场指定的新文件，不会覆盖源视频。
+        runSave { file, _ -> MediaSaver.SaveResult(MediaSaver.copyToUri(context, targetUri, file)) }
     }
 
     private fun saveToCustomTree(context: Context, treeUri: Uri) {
@@ -2439,6 +2448,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun saveToGallery(context: Context) {
-        runSave { file, name -> MediaSaver.copyToGallery(context, file, name) }
+        // MediaStore 插入新条目，同名会生成「名称 (1)」，不会覆盖源视频。
+        runSave { file, name -> MediaSaver.SaveResult(MediaSaver.copyToGallery(context, file, name)) }
     }
 }

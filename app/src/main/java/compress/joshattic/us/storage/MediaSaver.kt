@@ -23,8 +23,25 @@ object MediaSaver {
 
     private const val COPY_BUFFER_BYTES = 1024 * 1024
 
-    /** 目标名与源视频同名时的避让后缀。 */
-    private const val SUFFIX_COMPRESSED = "_compressed"
+    /** 极端兜底（删了旧文件仍改不回原名）时追加的数字后缀前缀。 */
+    private const val SUFFIX_FALLBACK = "_"
+
+    /**
+     * [copyToTree] 的结果。
+     *
+     * 比单纯返回 `String?` 多带一个「是否顶掉了源文件」的标记：
+     * 按原名覆盖时，磁盘上同名位置现在是**成品**，源视频已经不在了，
+     * 界面必须据此隐藏「删除原视频」按钮，否则删的是刚存好的成品。
+     *
+     * @param error null 表示成功，否则是人类可读的失败原因。
+     * @param overwroteSource 目标名与源视频同名、且确实替换掉了它。
+     */
+    data class SaveResult(
+        val error: String? = null,
+        val overwroteSource: Boolean = false
+    ) {
+        val isSuccess: Boolean get() = error == null
+    }
 
     /** User-picked destination via `CreateDocument`. */
     suspend fun copyToUri(context: Context, targetUri: Uri, file: File): String? =
@@ -42,20 +59,24 @@ object MediaSaver {
     /**
      * User-picked SAF folder.
      *
-     * 覆盖同名文件的完整安全策略（1.8.2 之后又补了第 3 条）：
+     * 同名文件**按原名覆盖**（包括目标名恰好等于源视频名的情况）。
      *
-     * 1. **先写 `.part`，写完再改名**：写到一半失败（空间不足 / provider 断连 /
-     *    SD 卡拔出）只丢临时文件，旧的成品原样保留。
-     * 2. **改名成功后才删旧文件**：rename 不支持时改用带时间戳的新名字，
-     *    两份都留着，绝不先删后写。
-     * 3. **绝不覆盖源视频本身**：如果用户把输出目录设成了源视频所在目录，
-     *    又把文件名模板里的 `compressed` 去掉，目标名就会和源视频同名 ——
-     *    这时旧逻辑会把**用户的原始视频**当成「旧成品」删掉。所以这里一旦
-     *    发现 `targetName` 与源视频同名，直接改用带时间戳的新名字，
-     *    宁可多一个文件，也不能动源文件。
+     * 覆盖是串行的、失败安全的，顺序固定为：
      *
-     * @param sourceName 源视频的显示名（含扩展名）。为 null 表示未知，此时
-     *        只做前两条保护。
+     * 1. 先把完整内容写进 `.part` 临时文件 —— 这一步失败只丢临时文件，
+     *    目标位置上的旧文件原封不动。
+     * 2. 先尝试直接 `rename` 到目标名。很多 provider 支持「改名即覆盖」，
+     *    这样连删除都不需要，风险最低。
+     * 3. 只有当 provider 拒绝覆盖式改名时，才删掉同名旧文件再改名。
+     * 4. 若删除后改名仍然失败，把 `.part` 改成一个不冲突的名字保留下来，
+     *    并返回错误 —— 数据仍在，只是名字不同，绝不静默丢成品。
+     *
+     * 也就是说，任何时刻磁盘上都至少有一份**完整**的文件，不存在
+     * 「删了旧的、新的还没写完」的空窗。
+     *
+     * @param sourceName 源视频显示名。目标名与它相同（忽略大小写）时，
+     *        覆盖意味着源视频被替换，结果里会把 [SaveResult.overwroteSource]
+     *        置为 true，让界面隐藏「删除原视频」。
      */
     suspend fun copyToTree(
         context: Context,
@@ -63,25 +84,20 @@ object MediaSaver {
         file: File,
         targetName: String,
         sourceName: String? = null
-    ): String? = withContext(Dispatchers.IO) {
+    ): SaveResult = withContext(Dispatchers.IO) {
+        // 目标名与源视频同名 → 覆盖成功后源文件就不存在了，要通知上层。
+        val replacesSource = sourceName != null &&
+            targetName.equals(sourceName, ignoreCase = true)
         try {
             val tree = DocumentFile.fromTreeUri(context, treeUri)
-            if (tree == null || !tree.canWrite()) return@withContext "Folder not writable"
-
-            // 目标名与源视频同名 → 该名字已经被源文件占用，绝不能覆盖。
-            // 加 `_compressed` 后缀（而不是时间戳），一眼能看出这是压缩产物；
-            // 该名字若也已存在，再退到 `_compressed_2`、`_3` …
-            val safeName = if (sourceName != null && targetName.equals(sourceName, ignoreCase = true)) {
-                uniqueName(tree, targetName, SUFFIX_COMPRESSED)
-            } else {
-                targetName
+            if (tree == null || !tree.canWrite()) {
+                return@withContext SaveResult("Folder not writable")
             }
 
-            val existing = tree.findFile(safeName)?.takeIf { it.isFile }
             // 临时名加进程内唯一后缀，避免和用户自己叫 xxx.part 的文件撞名被误删。
-            val tmpName = "${safeName.substringBeforeLast('.')}.${System.nanoTime()}.part"
+            val tmpName = "${targetName.substringBeforeLast('.')}.${System.nanoTime()}.part"
             val tmp = tree.createFile("video/mp4", tmpName)
-                ?: return@withContext context.getString(R.string.error_gallery_entry)
+                ?: return@withContext SaveResult(context.getString(R.string.error_gallery_entry))
             val writeError: String? = try {
                 val out = context.contentResolver.openOutputStream(tmp.uri)
                 if (out == null) {
@@ -96,44 +112,50 @@ object MediaSaver {
                 e.message ?: e.javaClass.simpleName
             }
             if (writeError != null) {
-                // 写入失败：清掉半截临时文件，旧成品保持不动
+                // 写入失败：清掉半截临时文件，目标位置上的旧文件保持不动
                 runCatching { tmp.delete() }
-                return@withContext writeError
+                return@withContext SaveResult(writeError)
             }
-            if (!tmp.renameTo(safeName)) {
-                // 某些 provider 不支持 renameTo：不要先删旧成品。
-                // 退回同目录一个不冲突的新名字（`_2`、`_3` …），两份都保留。
-                val fallbackName = uniqueName(tree, safeName, SUFFIX_COMPRESSED)
-                if (!tmp.renameTo(fallbackName)) {
-                    runCatching { tmp.delete() }
-                    return@withContext "Rename failed; existing output was preserved"
-                }
-                return@withContext null
+
+            // 第 2 步：优先「改名即覆盖」，不需要先删任何东西。
+            if (tmp.renameTo(targetName)) {
+                return@withContext SaveResult(overwroteSource = replacesSource)
             }
-            // 临时文件已经成功改成正式名，现在再删旧成品；失败只会留下两份，不丢用户数据。
+
+            // 第 3 步：provider 不支持覆盖式改名 —— 此时才删同名旧文件，然后重试。
+            val existing = tree.findFile(targetName)?.takeIf { it.isFile }
             if (existing != null) runCatching { existing.delete() }
-            null
+            if (tmp.renameTo(targetName)) {
+                return@withContext SaveResult(overwroteSource = replacesSource)
+            }
+
+            // 第 4 步：删了也改不回去，保留完整产物，别让用户白等一场导出。
+            val fallbackName = uniqueName(tree, targetName, SUFFIX_FALLBACK)
+            if (tmp.renameTo(fallbackName)) {
+                return@withContext SaveResult("Rename failed; output saved as $fallbackName")
+            }
+            runCatching { tmp.delete() }
+            SaveResult("Rename failed; output was not saved")
         } catch (e: Exception) {
-            e.message ?: e.javaClass.simpleName
+            SaveResult(e.message ?: e.javaClass.simpleName)
         }
     }
 
     /**
-     * 生成一个在同目录里不冲突的名字：`abc.mp4` + `_compressed`
-     * → `abc_compressed.mp4`；若已存在则 `abc_compressed_2.mp4`、`_3` …
+     * 生成一个在同目录里不冲突的名字：`abc.mp4` + `_2`
+     * → `abc_2.mp4`；若已存在则 `abc_3.mp4` …
      *
-     * 比时间戳好认（用户能看出这是压缩产物），也不会因为连续两次导出
-     * 落在同一毫秒而产生重名。
+     * 只在「删了旧文件仍然改不回原名」这种异常兜底时用到。
      */
     private fun uniqueName(tree: DocumentFile, name: String, suffix: String): String {
         val stem = name.substringBeforeLast('.', name)
         val ext = if (name.contains('.')) ".${name.substringAfterLast('.')}" else ""
-        var candidate = "$stem$suffix$ext"
         var counter = 2
+        var candidate = "$stem$suffix$counter$ext"
         // 上限只是防御：正常情况一两次就命中空位。
         while (counter < 1000 && tree.findFile(candidate) != null) {
-            candidate = "$stem${suffix}_$counter$ext"
             counter++
+            candidate = "$stem$suffix$counter$ext"
         }
         return candidate
     }

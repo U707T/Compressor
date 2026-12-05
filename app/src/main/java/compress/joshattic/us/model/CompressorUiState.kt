@@ -79,6 +79,13 @@ data class CompressorUiState(
     val autoSaveToPhotos: Boolean = false,
     val customOutputTreeUri: String? = null,
     val customOutputFolderName: String? = null,
+    /**
+     * 成品是否按原名覆盖了**源视频本身**。
+     *
+     * 为 true 时源文件已经不存在（位置被成品占用了），
+     * 「删除原视频」按钮必须隐藏 —— 否则删掉的是刚存好的成品。
+     */
+    val outputOverwroteSource: Boolean = false,
     val hasShared: Boolean = false,
     val removeAudio: Boolean = false,
     val audioBitrate: Int = 128_000,
