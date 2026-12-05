@@ -1416,6 +1416,17 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         if (!_uiState.value.batchActive) stopSingleExportProtection()
     }
 
+    /**
+     * 本次导出的回调是否仍然有效。
+     *
+     * 取消导出时 `exportToken` 会自增，`done` 也会被完成；此后 Media3 仍可能
+     * 送来完成/失败回调（`Transformer.cancel()` 触发的 `onError` 尤其常见）。
+     * 这些迟到回调绝不能写回共享 UI 状态：否则用户点了取消会被路由到「压缩失败」
+     * 页，批量里还会在下一条正在编码时把 `isCompressing` 置 false、打断进度轮询。
+     */
+    internal fun isCurrentExport(token: Int, done: CompletableDeferred<Boolean>): Boolean =
+        token == exportToken && !done.isCompleted
+
     /** Releases the wake lock / FGS only when no batch owns them. */
     private fun stopSingleExportProtection() {
         if (_uiState.value.batchActive) return
@@ -2084,6 +2095,15 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
          */
         operationToken: Int = 0
     ): Job = viewModelScope.launch(Dispatchers.Main) {
+        // 自动重试（音频自检 / 兼容模式 / H.264 回退）会复用同一个 token，但会新建
+        // 一个 Transformer。旧 Transformer 的进度轮询必须在这里停掉：它只检查
+        // isCompressing，而重试开始时该值又会被置回 true，旧轮询于是继续把旧实例
+        // 的进度（通常已到 100%）写进 progress / currentOutputSize，整段重试期间
+        // 进度条和「当前大小」来回跳。
+        if (operationToken != 0) {
+            compressionJob?.cancel()
+            compressionJob = null
+        }
         // Publish the busy state before the first suspension so a second export,
         // batch replacement or share cannot slip in while this one is probing.
         _uiState.update { it.copy(isCompressing = true, progress = 0f) }
@@ -2289,7 +2309,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                      // A cancelled export must not publish its result into the UI.
-                     if (token != this@CompressorViewModel.exportToken) return
+                     if (!isCurrentExport(token, done)) return
                      val finalSize = outputFile.length()
                      val savedBytes = currentState.originalSize - finalSize
                      var newTotal = _uiState.value.totalSavedBytes
@@ -2342,6 +2362,10 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 }
 
                 override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                    // 与 onCompleted 同样的令牌守卫：取消后 Transformer.cancel() 仍可能
+                    // 回调 onError。没有这道检查时，用户点取消会被写成「压缩失败」，
+                    // 批量超时取消后晚到的错误还会污染下一条正在编码的状态。
+                    if (!isCurrentExport(token, done)) return
                     val app = getApplication<Application>()
                     val errorLog = exportException.stackTraceToString()
                     val isHevcCsdMuxerFailure = videoMimeType == MimeTypes.VIDEO_H265 &&

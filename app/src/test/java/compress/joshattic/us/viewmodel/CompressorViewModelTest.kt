@@ -31,6 +31,26 @@ class CompressorViewModelTest {
     }
 
     @Test
+    fun staleExportCallbacksAreRejectedAfterCancel() {
+        // 回归（N1）：取消导出后 Media3 仍可能回调 onError/onCompleted。回调必须
+        // 先过令牌守卫，否则取消会被写成「压缩失败」，批量里还会污染下一条的状态。
+        val done = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        val tokenField = CompressorViewModel::class.java
+            .getDeclaredField("exportToken").apply { isAccessible = true }
+        val token = tokenField.getInt(viewModel)
+        assertTrue(viewModel.isCurrentExport(token, done))
+
+        viewModel.cancelCompression()
+        assertFalse("取消后旧回调必须被忽略", viewModel.isCurrentExport(token, done))
+
+        val currentToken = tokenField.getInt(viewModel)
+        assertTrue("当前导出仍应接收回调", viewModel.isCurrentExport(currentToken, done))
+
+        done.complete(true)
+        assertFalse("已完成的导出不再接收迟到回调", viewModel.isCurrentExport(currentToken, done))
+    }
+
+    @Test
     fun testSerializeSegments() {
         val segments = listOf(
             FilenameSegment.Token("original_name"),
