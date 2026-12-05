@@ -1,5 +1,6 @@
 package compress.joshattic.us.storage
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -159,16 +160,45 @@ object MediaSaver {
         return candidate
     }
 
-    /** MediaStore (Movies/Compressor) on Android 10+, app-specific folder below that. */
+    /**
+     * MediaStore (Movies/Compressor) on Android 10+, app-specific folder below that.
+     *
+     * 同名文件**按原名覆盖**：先按 `RELATIVE_PATH + DISPLAY_NAME` 查已存在的记录，
+     * 命中就复用它的 URI 原地重写；没有才 `insert` 新条目。
+     *
+     * 旧实现直接 `insert`，MediaStore 遇到重名会**自动改名**成
+     * `名称 (1).mp4`，所以「覆盖」从来没生效过 —— 那是相册保存路径的行为，
+     * 和自定义 SAF 目录不是同一条链路。
+     *
+     * @param sourceName 源视频显示名；与目标名相同（忽略大小写）时说明源文件
+     *        会被替换，结果里把 [SaveResult.overwroteSource] 置为 true。
+     */
     suspend fun copyToGallery(
         context: Context,
         file: File,
-        targetName: String
-    ): String? = withContext(Dispatchers.IO) {
+        targetName: String,
+        sourceName: String? = null
+    ): SaveResult = withContext(Dispatchers.IO) {
         // Pre-Q MediaStore inserts need WRITE_EXTERNAL_STORAGE, which this app
         // deliberately does not request. Use the app-specific Movies folder instead.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return@withContext copyToLegacyMovies(context, file, targetName)
+            return@withContext SaveResult(copyToLegacyMovies(context, file, targetName))
+        }
+
+        val replacesSource = sourceName != null &&
+            targetName.equals(sourceName, ignoreCase = true)
+        val relativePath = Environment.DIRECTORY_MOVIES + "/Compressor"
+        val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
+        // 先找同名旧条目：命中就复用，避免 MediaStore 自动改名成「名称 (1)」。
+        val existing = findGalleryEntry(context, collection, relativePath, targetName)
+        if (existing != null) {
+            val overwriteError = writeGalleryEntry(context, existing, file)
+            if (overwriteError == null) {
+                return@withContext SaveResult(overwroteSource = replacesSource)
+            }
+            // 复用失败（条目失效/不可写）：退回新建，至少不让导出白费。
+            runCatching { context.contentResolver.delete(existing, null, null) }
         }
 
         var itemUri: Uri? = null
@@ -181,39 +211,106 @@ object MediaSaver {
                     put(MediaStore.Video.Media.DATE_MODIFIED, System.currentTimeMillis() / 1000)
                 }
                 put(MediaStore.Video.Media.IS_PENDING, 1)
-                put(
-                    MediaStore.Video.Media.RELATIVE_PATH,
-                    Environment.DIRECTORY_MOVIES + "/Compressor"
-                )
+                put(MediaStore.Video.Media.RELATIVE_PATH, relativePath)
             }
 
-            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             itemUri = context.contentResolver.insert(collection, values)
-                ?: return@withContext context.getString(R.string.error_gallery_entry)
+                ?: return@withContext SaveResult(context.getString(R.string.error_gallery_entry))
 
             context.contentResolver.openOutputStream(itemUri)?.use { out ->
                 file.inputStream().use { input -> input.copyTo(out, COPY_BUFFER_BYTES) }
-            } ?: return@withContext "No output stream"
+            } ?: return@withContext SaveResult("No output stream")
 
             val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
             context.contentResolver.update(itemUri, done, null, null)
-            null
+            SaveResult(overwroteSource = replacesSource)
         } catch (e: Exception) {
             // Never leave a half-written pending row behind.
             if (itemUri != null) {
                 runCatching { context.contentResolver.delete(itemUri, null, null) }
             }
+            SaveResult(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /** 按 `RELATIVE_PATH + DISPLAY_NAME` 查同目录下的同名视频条目。 */
+    private fun findGalleryEntry(
+        context: Context,
+        collection: Uri,
+        relativePath: String,
+        displayName: String
+    ): Uri? {
+        return try {
+            // RELATIVE_PATH 在库里带结尾斜杠（Movies/Compressor/），这里两种都试。
+            val paths = listOf("$relativePath/", relativePath)
+            for (path in paths) {
+                context.contentResolver.query(
+                    collection,
+                    arrayOf(MediaStore.Video.Media._ID),
+                    "${MediaStore.Video.Media.RELATIVE_PATH} = ? AND " +
+                        "${MediaStore.Video.Media.DISPLAY_NAME} = ?",
+                    arrayOf(path, displayName),
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idIndex = cursor.getColumnIndex(MediaStore.Video.Media._ID)
+                        if (idIndex != -1 && !cursor.isNull(idIndex)) {
+                            return ContentUris.withAppendedId(
+                                collection,
+                                cursor.getLong(idIndex)
+                            )
+                        }
+                    }
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * 覆盖写一个已存在的 MediaStore 条目。
+     *
+     * 用 `"wt"`（truncate）打开，否则旧文件更长时会留下尾巴；写完把
+     * `IS_PENDING` 复位并刷新 `DATE_MODIFIED`，让相册重新读取。
+     */
+    private fun writeGalleryEntry(context: Context, uri: Uri, file: File): String? {
+        return try {
+            val pending = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 1) }
+            context.contentResolver.update(uri, pending, null, null)
+            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out, COPY_BUFFER_BYTES) }
+            } ?: return "No output stream"
+            val done = ContentValues().apply {
+                put(MediaStore.Video.Media.IS_PENDING, 0)
+                put(MediaStore.Video.Media.DATE_MODIFIED, System.currentTimeMillis() / 1000)
+            }
+            context.contentResolver.update(uri, done, null, null)
+            null
+        } catch (e: Exception) {
             e.message ?: e.javaClass.simpleName
         }
     }
 
+    /** Android 10 以下的兜底：写到应用专属 Movies 目录，同名直接覆盖。 */
     private fun copyToLegacyMovies(context: Context, file: File, targetName: String): String? {
         return try {
             val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Compressor")
             if (!dir.exists() && !dir.mkdirs()) return "Cannot create ${dir.absolutePath}"
+            // 先写临时文件再改名，避免覆盖过程中失败留下半截文件。
             val target = File(dir, targetName)
+            val tmp = File(dir, "$targetName.part")
             file.inputStream().use { input ->
-                target.outputStream().use { out -> input.copyTo(out, COPY_BUFFER_BYTES) }
+                tmp.outputStream().use { out -> input.copyTo(out, COPY_BUFFER_BYTES) }
+            }
+            if (target.exists() && !target.delete()) {
+                runCatching { tmp.delete() }
+                return "Could not replace ${target.name}"
+            }
+            if (!tmp.renameTo(target)) {
+                runCatching { tmp.delete() }
+                return "Could not finalise ${target.name}"
             }
             null
         } catch (e: Exception) {

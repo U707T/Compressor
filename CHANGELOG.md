@@ -3,6 +3,16 @@
 All notable changes to this fork of Compressor are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.3] — 2026-12-05
+
+### Fixed
+
+- **保存到相册时同名文件会变成「原名称 (1).mp4」**。1.9.2 的按原名覆盖只做在
+  自定义 SAF 目录这条链路上，相册（MediaStore）路径仍然是直接 `insert`，
+  MediaStore 遇到重名会**自动改名**，于是每次都多出一个 `(1)` 副本，覆盖从未生效。
+  现在相册路径先按 `RELATIVE_PATH + DISPLAY_NAME` 查同名条目，命中就复用它的 URI
+  原地重写（`"wt"` 截断写入，避免旧文件更长时留下尾巴），没有才新建条目。
+
 ## [1.9.2] — 2026-12-05
 
 ### Changed

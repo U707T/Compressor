@@ -2393,15 +2393,20 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             )
             if (result.isSuccess) return null
             // A broken SAF folder must not lose a finished export: fall back to the gallery.
-            return MediaSaver.copyToGallery(context, file, name)
+            return MediaSaver.copyToGallery(
+                context, file, name, sourceName = state.originalName
+            ).error
         }
-        return MediaSaver.copyToGallery(context, file, name)
+        return MediaSaver.copyToGallery(
+            context, file, name, sourceName = state.originalName
+        ).error
     }
 
     /**
-     * 保存成品。返回 (错误信息, 是否顶掉了源视频)。
+     * 保存成品。返回结果里带「是否顶掉了源视频」的标记。
      *
-     * 走自定义 SAF 目录时会带回「是否覆盖源文件」的标记，其余出口不会覆盖源文件。
+     * SAF 自定义目录与相册两条出口都按原名覆盖；`CreateDocument` 是用户当场
+     * 指定的新文件，不涉及覆盖。
      */
     private fun runSave(block: suspend (File, String) -> MediaSaver.SaveResult) {
         val currentState = _uiState.value
@@ -2448,7 +2453,10 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun saveToGallery(context: Context) {
-        // MediaStore 插入新条目，同名会生成「名称 (1)」，不会覆盖源视频。
-        runSave { file, name -> MediaSaver.SaveResult(MediaSaver.copyToGallery(context, file, name)) }
+        // 相册路径同样按原名覆盖：先查同名条目再原地重写，不再生成「名称 (1).mp4」。
+        val sourceName = _uiState.value.originalName
+        runSave { file, name ->
+            MediaSaver.copyToGallery(context, file, name, sourceName = sourceName)
+        }
     }
 }
