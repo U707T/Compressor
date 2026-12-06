@@ -53,6 +53,12 @@ data class BatchItem(
     val sourceOriginalUriString: String? = null,
     /** 实际落盘名；与 [outputName] 不同说明因同名保护/静默改名用了唯一名。 */
     val savedName: String? = null,
+    /** 实际落盘成品的 URI，汇总页据此「播放成品」（A5）。 */
+    val savedUri: String? = null,
+    /** 成品所在目录的 URI，汇总页据此「打开所在目录」（A5）。 */
+    val savedLocationUri: String? = null,
+    /** 实际落点的可读标签（相册 / 自定义目录名），逐条显示用（B5）。 */
+    val savedLocationLabel: String? = null,
     /**
      * 配置了自定义输出目录、但该目录不可写而回退保存到相册时的失败原因。
      *

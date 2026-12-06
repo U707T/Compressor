@@ -11,6 +11,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import compress.joshattic.us.R
+import compress.joshattic.us.model.SaveTargetPreview
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -43,13 +44,23 @@ object MediaSaver {
      * @param fallbackReason set by the caller when the configured custom folder was
      *   unwritable and the file was saved to the gallery instead. Non-null on a
      *   successful result means "saved, but not where the user configured".
+     * @param savedUri the finished video's own URI (MediaStore row, SAF document or
+     *   `file://`), used by the result/summary screens to play it (A5).
+     * @param locationUri a URI identifying the containing folder, used by
+     *   "open containing folder" (A5). May be a media collection URI where the
+     *   platform has no openable folder document.
+     * @param locationLabel human readable landing spot ("Movies/Compressor" or the
+     *   custom folder name) for summaries and export history.
      */
     data class SaveResult(
         val error: String? = null,
         val overwroteSource: Boolean = false,
         val savedName: String? = null,
         val replacedBytes: Long? = null,
-        val fallbackReason: String? = null
+        val fallbackReason: String? = null,
+        val savedUri: Uri? = null,
+        val locationUri: Uri? = null,
+        val locationLabel: String? = null
     ) {
         val isSuccess: Boolean get() = error == null
     }
@@ -87,6 +98,7 @@ object MediaSaver {
             if (tree == null || !tree.canWrite()) {
                 return@withContext SaveResult("Folder not writable")
             }
+            val treeLabel = tree.name?.takeIf { it.isNotBlank() }
 
             // Protect the source only when the destination is its own directory;
             // for unknown provider paths, conservatively treat a same-name hit as
@@ -146,7 +158,12 @@ object MediaSaver {
                 // encode under a clearly different name.
                 val fallbackName = uniqueName(tree, targetName)
                 if (tmp.renameTo(fallbackName) && tree.findFile(fallbackName)?.isFile == true) {
-                    return@withContext SaveResult(savedName = fallbackName)
+                    return@withContext SaveResult(
+                        savedName = fallbackName,
+                        savedUri = tree.findFile(fallbackName)?.uri,
+                        locationUri = treeUri,
+                        locationLabel = treeLabel
+                    )
                 }
                 runCatching { tmp.delete() }
                 return@withContext SaveResult("Rename failed; output was not saved")
@@ -157,11 +174,21 @@ object MediaSaver {
             // old entry until this output is safely named.
             if (existing == null) {
                 if (tmp.renameTo(targetName) && tree.findFile(targetName)?.isFile == true) {
-                    return@withContext SaveResult(savedName = targetName)
+                    return@withContext SaveResult(
+                        savedName = targetName,
+                        savedUri = tree.findFile(targetName)?.uri,
+                        locationUri = treeUri,
+                        locationLabel = treeLabel
+                    )
                 }
                 val fallbackName = uniqueName(tree, targetName)
                 if (tmp.renameTo(fallbackName)) {
-                    return@withContext SaveResult(savedName = fallbackName)
+                    return@withContext SaveResult(
+                        savedName = fallbackName,
+                        savedUri = tree.findFile(fallbackName)?.uri,
+                        locationUri = treeUri,
+                        locationLabel = treeLabel
+                    )
                 }
                 runCatching { tmp.delete() }
                 return@withContext SaveResult("Rename failed; output was not saved")
@@ -182,7 +209,10 @@ object MediaSaver {
                 } ?: true
                 return@withContext SaveResult(
                     savedName = targetName,
-                    replacedBytes = if (removedOld) existingSize else null
+                    replacedBytes = if (removedOld) existingSize else null,
+                    savedUri = tree.findFile(targetName)?.uri,
+                    locationUri = treeUri,
+                    locationLabel = treeLabel
                 )
             }
 
@@ -192,7 +222,12 @@ object MediaSaver {
             }
             val fallbackName = uniqueName(tree, targetName)
             if (tmp.renameTo(fallbackName)) {
-                return@withContext SaveResult(savedName = fallbackName)
+                return@withContext SaveResult(
+                    savedName = fallbackName,
+                    savedUri = tree.findFile(fallbackName)?.uri,
+                    locationUri = treeUri,
+                    locationLabel = treeLabel
+                )
             }
             SaveResult("Replacement failed; previous file kept as $rollbackName")
         } catch (e: Exception) {
@@ -264,7 +299,10 @@ object MediaSaver {
             return@withContext SaveResult(
                 error = error,
                 savedName = if (error == null) safeName else null,
-                replacedBytes = if (error == null) replacedBytes else null
+                replacedBytes = if (error == null) replacedBytes else null,
+                savedUri = if (error == null) Uri.fromFile(File(legacyDir, safeName)) else null,
+                locationUri = Uri.fromFile(legacyDir),
+                locationLabel = context.getString(R.string.output_location_default)
             )
         }
 
@@ -299,7 +337,8 @@ object MediaSaver {
             targetName = nameToWrite,
             replace = entryToReplace,
             replacedBytes = entryToReplace?.let { queryEntrySize(context, it) },
-            finalName = if (entryToReplace != null) targetName else nameToWrite
+            finalName = if (entryToReplace != null) targetName else nameToWrite,
+            locationLabel = context.getString(R.string.output_location_default)
         )
     }
 
@@ -312,6 +351,7 @@ object MediaSaver {
         targetName: String,
         replace: Uri?,
         finalName: String,
+        locationLabel: String? = null,
         replacedBytes: Long? = null
     ): SaveResult {
         var itemUri: Uri? = null
@@ -400,7 +440,13 @@ object MediaSaver {
                 val published = context.contentResolver.update(newUri, done, null, null)
                 if (published <= 0) throw IllegalStateException("Could not publish new gallery output")
             }
-            return SaveResult(savedName = finalName, replacedBytes = reclaimedOldBytes)
+            return SaveResult(
+                savedName = finalName,
+                replacedBytes = reclaimedOldBytes,
+                savedUri = itemUri,
+                locationUri = collection,
+                locationLabel = locationLabel
+            )
         } catch (e: Exception) {
             // Never leave a half-written pending row behind. If the old output
             // was staged, restore its original display name before returning.
@@ -418,6 +464,133 @@ object MediaSaver {
                 }
             }
             return SaveResult(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /**
+     * 保存前预检：算出预计落盘名、落点标签与同名冲突（A4）。
+     *
+     * 与真正的保存**各自独立判断**（保存时仍会重新计算保护规则），这里只是把
+     * 「会覆盖旧成品 / 会另存为唯一名 / 源视频不会被覆盖」提前告诉用户。任何一
+     * 步失败都退化成「按模板名保存到默认落点」，绝不因此挡住保存。
+     */
+    suspend fun previewTarget(
+        context: Context,
+        targetName: String,
+        sourceName: String?,
+        sourceUri: Uri?,
+        treeUri: String?,
+        protectedSourceNames: Set<String> = emptySet()
+    ): SaveTargetPreview = withContext(Dispatchers.IO) {
+        val normalizedProtected = protectedSourceNames
+            .map { it.trim().lowercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val reservedInputName = targetName.lowercase(Locale.US) in normalizedProtected
+        val effectiveSourceName = sourceName?.takeIf { it.isNotBlank() }
+            ?: sourceDisplayName(context, sourceUri)
+        val sameName = effectiveSourceName != null &&
+            targetName.equals(effectiveSourceName, ignoreCase = true)
+        runCatching {
+            if (!treeUri.isNullOrBlank()) {
+                val tree = DocumentFile.fromTreeUri(context, Uri.parse(treeUri))
+                if (tree != null) {
+                    val label = tree.name?.takeIf { it.isNotBlank() }
+                    val existing = tree.findFile(targetName)?.takeIf { it.isFile }
+                    val sourceDir = sourceParentPath(context, sourceUri)
+                    val treeDir = treeDirectoryPath(Uri.parse(treeUri))
+                    val sourceInTree = sourceDir != null && treeDir != null &&
+                        sourceDir.canonicalPath == treeDir.canonicalPath
+                    val protectSource = sameName &&
+                        (sourceInTree || sourceDir == null || treeDir == null)
+                    val protectQueued = reservedInputName && existing != null
+                    val fileName = if (protectSource || protectQueued) {
+                        uniqueName(tree, targetName)
+                    } else {
+                        targetName
+                    }
+                    return@runCatching SaveTargetPreview(
+                        fileName = fileName,
+                        destinationLabel = label ?: context.getString(R.string.output_location_default),
+                        existingOutput = existing != null && !protectSource,
+                        willUseUniqueName = fileName != targetName,
+                        protectsSource = protectSource
+                    )
+                }
+            }
+            val relativePath = Environment.DIRECTORY_MOVIES + "/Compressor"
+            val galleryLabel = context.getString(R.string.output_location_default)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                val legacyDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Compressor")
+                val sourceDir = sourceParentPath(context, sourceUri)
+                val protectSource = sameName && (sourceDir == null || runCatching {
+                    sourceDir.canonicalPath == legacyDir.canonicalPath
+                }.getOrDefault(true))
+                val existing = File(legacyDir, targetName).exists()
+                val protectQueued = reservedInputName && existing
+                val fileName = if (protectSource || protectQueued) {
+                    uniqueLegacyName(legacyDir, targetName)
+                } else {
+                    targetName
+                }
+                return@runCatching SaveTargetPreview(
+                    fileName = fileName,
+                    destinationLabel = galleryLabel,
+                    existingOutput = existing && !protectSource,
+                    willUseUniqueName = fileName != targetName,
+                    protectsSource = protectSource
+                )
+            }
+            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val sourceDir = sourceParentPath(context, sourceUri)
+            val existing = findGalleryEntry(context, collection, relativePath, targetName)
+            val sourceInGallery = sameName && sourceDir != null && runCatching {
+                sourceDir.canonicalPath ==
+                    File(Environment.getExternalStorageDirectory(), relativePath).canonicalPath
+            }.getOrDefault(false)
+            val existingIsSource = existing != null && isSameMediaEntry(existing, sourceUri)
+            val protectSource = (sameName && (sourceInGallery || sourceDir == null)) || existingIsSource
+            val protectQueued = reservedInputName && existing != null
+            val fileName = if (protectSource || protectQueued) {
+                uniqueGalleryName(context, collection, relativePath, targetName)
+            } else {
+                targetName
+            }
+            SaveTargetPreview(
+                fileName = fileName,
+                destinationLabel = galleryLabel,
+                existingOutput = existing != null && !protectSource,
+                willUseUniqueName = fileName != targetName,
+                protectsSource = protectSource
+            )
+        }.getOrElse {
+            SaveTargetPreview(
+                fileName = targetName,
+                destinationLabel = context.getString(R.string.output_location_default)
+            )
+        }
+    }
+
+    /**
+     * 源视频所在目录的可读标签（`DCIM/Camera` 之类），用于删除原视频的确认框（B4）。
+     *
+     * 解析不出来时返回 null，调用方退回显示 URI 摘要；确认框绝不能空白。
+     */
+    fun describeSourceLocation(context: Context, uri: Uri?): String? {
+        if (uri == null) return null
+        return try {
+            when (uri.scheme?.lowercase(Locale.US)) {
+                "file" -> File(uri.path ?: return null).parentFile?.absolutePath
+                "content" -> {
+                    queryRelativePath(context, uri)?.trimEnd('/')?.takeIf { it.isNotBlank() }
+                        ?: runCatching {
+                            DocumentsContract.getDocumentId(uri)
+                        }.getOrNull()?.let(::documentIdToFile)?.parentFile?.absolutePath
+                }
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

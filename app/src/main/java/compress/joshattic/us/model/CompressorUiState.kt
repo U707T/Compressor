@@ -3,7 +3,10 @@ package compress.joshattic.us.model
 import android.net.Uri
 import androidx.media3.common.MimeTypes
 import compress.joshattic.us.BuildConfig
+import compress.joshattic.us.storage.ExportHistoryEntry
+import compress.joshattic.us.storage.UnsavedOutputRecord
 import compress.joshattic.us.utils.DeviceProfile
+import compress.joshattic.us.utils.DiskSpaceWarning
 import compress.joshattic.us.utils.PerformanceMode
 import compress.joshattic.us.utils.formatFileSize
 import java.util.Locale
@@ -133,6 +136,27 @@ data class CompressorUiState(
     val batchSummary: BatchSummary? = null,
     val batchOverallProgress: Float = 0f,
     val batchDestinationLabel: String? = null,
+    /** 启动时发现上次进程中断留下的批量队列快照，界面提示恢复/丢弃（A2）。 */
+    val hasInterruptedBatch: Boolean = false,
+
+    // Save pre-flight (A3/A4)
+    /** 保存前容量预检结论；非空时界面弹「空间可能不足」对话框。 */
+    val diskSpaceWarning: DiskSpaceWarning? = null,
+    /** 保存前目标名预检；需要确认（覆盖同名/另存唯一名）时界面弹确认框。 */
+    val saveTargetPreview: SaveTargetPreview? = null,
+    /** 最近一次成功保存的成品/目录 URI，结果页据此提供播放与定位（A5）。 */
+    val savedOutputUri: String? = null,
+    val savedOutputLocationUri: String? = null,
+
+    // Recovery / history (A1/A5)
+    /** `files/unsaved_batch/` 中「编码完成但保存失败」的成品索引。 */
+    val unsavedOutputs: List<UnsavedOutputRecord> = emptyList(),
+    /** 最近若干次保存尝试（含失败），设置页展示并可再次打开/定位。 */
+    val exportHistory: List<ExportHistoryEntry> = emptyList(),
+    /** 成品记录页的一次性提示（重试保存结果、文件已丢失等）。 */
+    val recordsMessage: String? = null,
+    /** 删除原视频确认框里展示的源目录（B4），解析失败为 null。 */
+    val sourceLocationLabel: String? = null,
 
     // Hardware / performance
     val performanceMode: PerformanceMode = PerformanceMode.AUTO,
