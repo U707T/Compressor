@@ -41,6 +41,24 @@ class MediaSaverTest {
         assertFalse(MediaSaver.relativePathsMatch("Movies/Compressor", null))
     }
 
+    /**
+     * 1.10.1 回归：旧系统默认保存（CreateDocument）允许用户把源视频本体选为
+     * 保存目标。必须在写盘前识别出来并拒绝，否则源视频会被成品覆盖。
+     */
+    @Test
+    fun isSameDocument_detectsFileSourceChosenAsCreateDocumentTarget() {
+        val source = File(context.cacheDir, "source-video.mp4")
+        assertTrue(MediaSaver.isSameDocument(context, Uri.fromFile(source), Uri.fromFile(source)))
+        assertFalse(
+            MediaSaver.isSameDocument(
+                context,
+                Uri.fromFile(File(context.cacheDir, "other.mp4")),
+                Uri.fromFile(source)
+            )
+        )
+        assertFalse(MediaSaver.isSameDocument(context, Uri.fromFile(source), null))
+    }
+
     @Test
     fun copyToGallery_nullOutputStream_cleansPendingEntryAndKeepsSource() {
         val resolver = mock<ContentResolver>()

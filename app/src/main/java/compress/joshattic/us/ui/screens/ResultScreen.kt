@@ -355,11 +355,15 @@ fun ResultScreen(
             }
         }
 
-        // 输出可能按原名覆盖了源视频本身（自定义目录 + 文件名模板不含额外后缀）。
-        // 这种情况下「删除原视频」删的就是刚存好的成品，必须隐藏按钮。
+        // Output may have replaced the source video itself (custom folder + a
+        // filename template without an extra suffix). Deleting the original then
+        // deletes the file just saved, so the button must stay hidden.
+        // Sharing alone is NOT proof that a copy exists: the share sheet can be
+        // cancelled or the target app can refuse, while the finished file still
+        // lives only in cacheDir (and is cleared when the user leaves).
         val outputReplacedSource = state.outputOverwroteSource
         val canShowDelete = !outputReplacedSource &&
-                (state.saveSuccess || state.hasShared || state.isOriginalDeleted) &&
+                state.saveSuccess &&
                 state.selectedUri != null &&
                 canDeleteSelectedVideo(context, state.selectedUri)
         var showDeleteConfirmDialog by remember { mutableStateOf(false) }
@@ -463,7 +467,7 @@ fun ResultScreen(
                     Column {
                         Text(
                             stringResource(
-                                if (state.saveSuccess || state.hasShared) {
+                                if (state.saveSuccess) {
                                     R.string.delete_original_confirm_message
                                 } else {
                                     R.string.delete_original_confirm_unsaved_message
@@ -525,7 +529,8 @@ fun ResultScreen(
             onClick = {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onCompressAnother()
-            }
+            },
+            enabled = !state.isSaving
         ) {
             Text(stringResource(R.string.compress_another_video), fontWeight = FontWeight.Bold)
         }

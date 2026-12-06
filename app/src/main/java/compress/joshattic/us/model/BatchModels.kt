@@ -65,7 +65,14 @@ data class BatchItem(
      * 非空表示这一条**其实保存成功了**，只是落点与配置不同：汇总页必须如实说明
      * 「自定义目录不可写，已保存到相册」，不能继续显示「已保存到 <自定义目录>」。
      */
-    val saveFallbackReason: String? = null
+    val saveFallbackReason: String? = null,
+    /**
+     * 本条目导出期间的警告（音频自检重试、音轨仍缺失、质量回退等）。
+     *
+     * 单条导出把这些警告显示在结果页；批量以前只有全局状态、下一项就被覆盖，
+     * 汇总页也从不渲染，用户完全看不到。
+     */
+    val warnings: List<String> = emptyList()
 ) {
     val savedBytes: Long
         get() = if (originalSize > 0L && resultSize > 0L) {

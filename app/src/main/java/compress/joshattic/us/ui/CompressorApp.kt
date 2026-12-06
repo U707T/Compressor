@@ -308,10 +308,10 @@ fun CompressorApp(viewModel: CompressorViewModel) {
         }
     }
     
-    fun shareVideo(uri: Uri?) {
-        if (uri == null) return
-        val path = uri.path ?: return
-        try {
+    fun shareVideo(uri: Uri?): Boolean {
+        if (uri == null) return false
+        val path = uri.path ?: return false
+        return try {
             val file = File(path)
             val contentUri = FileProvider.getUriForFile(context, context.packageName + ".provider", file)
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -320,8 +320,10 @@ fun CompressorApp(viewModel: CompressorViewModel) {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(Intent.createChooser(shareIntent, shareVideoTitle))
+            true
         } catch (e: Exception) {
             Toast.makeText(context, shareErrorTemplate.format(e.message), Toast.LENGTH_SHORT).show()
+            false
         }
     }
 
@@ -672,8 +674,12 @@ fun CompressorApp(viewModel: CompressorViewModel) {
                                             ResultScreen(
                                                 state = state,
                                                 onShare = {
-                                                    shareVideo(state.compressedUri)
-                                                    viewModel.markAsShared()
+                                                    // Only a share that actually opened counts:
+                                                    // a cancelled/failed share must not unlock
+                                                    // "delete original video".
+                                                    if (shareVideo(state.compressedUri)) {
+                                                        viewModel.markAsShared()
+                                                    }
                                                 },
                                                 onSave = {
                                                     val hasCustomLocation = !state.customOutputTreeUri.isNullOrBlank()
@@ -853,6 +859,14 @@ fun CompressorApp(viewModel: CompressorViewModel) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (preview.willFallbackToGallery) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            stringResource(R.string.save_target_fallback_gallery),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             },
             confirmButton = {

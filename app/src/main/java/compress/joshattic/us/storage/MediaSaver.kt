@@ -65,18 +65,68 @@ object MediaSaver {
         val isSuccess: Boolean get() = error == null
     }
 
-    /** User-picked destination via `CreateDocument`. */
-    suspend fun copyToUri(context: Context, targetUri: Uri, file: File): String? =
-        withContext(Dispatchers.IO) {
-            try {
-                context.contentResolver.openOutputStream(targetUri)?.use { out ->
-                    file.inputStream().use { input -> input.copyTo(out, COPY_BUFFER_BYTES) }
-                } ?: return@withContext "No output stream"
-                null
-            } catch (e: Exception) {
-                e.message ?: e.javaClass.simpleName
-            }
+    /**
+     * User-picked destination via `CreateDocument`.
+     *
+     * Returns the name the provider actually accepted plus the target URI so the
+     * result screen and export history can show what was saved instead of the
+     * template name. A target that resolves to the selected source document is
+     * rejected before anything is written (see [isSameDocument]).
+     */
+    suspend fun copyToUri(
+        context: Context,
+        targetUri: Uri,
+        file: File,
+        sourceUri: Uri? = null
+    ): SaveResult = withContext(Dispatchers.IO) {
+        if (isSameDocument(context, targetUri, sourceUri)) {
+            return@withContext SaveResult(context.getString(R.string.error_save_target_is_source))
         }
+        try {
+            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out, COPY_BUFFER_BYTES) }
+            } ?: return@withContext SaveResult("No output stream")
+            SaveResult(
+                savedName = sourceDisplayName(context, targetUri) ?: file.name,
+                savedUri = targetUri,
+                locationLabel = context.getString(R.string.output_location_selected)
+            )
+        } catch (e: Exception) {
+            SaveResult(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /**
+     * True when [targetUri] and [sourceUri] identify the same document or file.
+     *
+     * `CreateDocument` lets the user pick an existing file — including the source
+     * video itself — as the save target. Writing there would destroy the original
+     * while the result screen still offered "delete original video".
+     */
+    internal fun isSameDocument(context: Context, targetUri: Uri, sourceUri: Uri?): Boolean {
+        if (sourceUri == null) return false
+        if (targetUri == sourceUri) return true
+        val targetScheme = targetUri.scheme?.lowercase(Locale.US)
+        val sourceScheme = sourceUri.scheme?.lowercase(Locale.US)
+        if (targetScheme == "file" && sourceScheme == "file") {
+            val targetPath = targetUri.path
+            val sourcePath = sourceUri.path
+            if (targetPath == null || sourcePath == null) return false
+            return runCatching {
+                File(targetPath).canonicalPath == File(sourcePath).canonicalPath
+            }.getOrDefault(false)
+        }
+        val targetDocId = runCatching { DocumentsContract.getDocumentId(targetUri) }.getOrNull()
+        val sourceDocId = runCatching { DocumentsContract.getDocumentId(sourceUri) }.getOrNull()
+        if (targetDocId != null && targetDocId == sourceDocId) return true
+        // Only compare MediaStore row ids between two real MediaStore URIs: ids
+        // from different providers are unrelated and could collide by accident.
+        val mediaAuthority = MediaStore.AUTHORITY
+        if (targetUri.authority != mediaAuthority || sourceUri.authority != mediaAuthority) return false
+        val targetId = runCatching { ContentUris.parseId(targetUri) }.getOrNull()
+        val sourceId = runCatching { ContentUris.parseId(sourceUri) }.getOrNull()
+        return targetId != null && targetId == sourceId
+    }
 
     /**
      * User-picked SAF folder. An existing output may be replaced only after the
@@ -116,19 +166,20 @@ object MediaSaver {
                 sourceDir.canonicalPath == treeDir.canonicalPath
             val protectSource = sameName && (sourceInTree || sourceDir == null || treeDir == null)
 
-            // If the source URI is a document/file from another path but the SAF
-            // provider cannot identify file identity, a same-name target remains
-            // ambiguous. Preserve it rather than attempting replacement.
             val existing = tree.findFile(targetName)?.takeIf { it.isFile }
             // Size of the output this save may replace. Only reported when the old
             // file was actually removed, so savings accounting stays truthful (L3).
             val existingSize = existing?.length()?.takeIf { it > 0L }
-            val protectAmbiguousMatch = sameName && existing != null && sourceUri?.scheme != "file" &&
-                !sourceInTree && sourceDir != null && treeDir != null
             // Another queued video may live in this output folder; replacing it
             // would encode the wrong data for that item and delete the user's file.
             val protectQueuedInput = reservedInputName && existing != null
-            val mustAvoidOverwrite = protectSource || protectAmbiguousMatch || protectQueuedInput
+            // The source itself is only at risk when it lives in this tree (see
+            // protectSource). When both directories resolve and differ, a file with
+            // the target name here cannot be the source, so replacing it is the
+            // intended "same name replaces the previous output" behaviour. Treating
+            // every content:// source as unidentifiable made this path never
+            // overwrite while the gallery/legacy paths did (1.10.1).
+            val mustAvoidOverwrite = protectSource || protectQueuedInput
 
             // 临时名加进程内唯一后缀，避免和用户自己叫 xxx.part 的文件撞名被误删。
             val tmpName = "${targetName.substringBeforeLast('.')}.${System.nanoTime()}.part"
@@ -302,7 +353,7 @@ object MediaSaver {
                 replacedBytes = if (error == null) replacedBytes else null,
                 savedUri = if (error == null) Uri.fromFile(File(legacyDir, safeName)) else null,
                 locationUri = Uri.fromFile(legacyDir),
-                locationLabel = context.getString(R.string.output_location_default)
+                locationLabel = context.getString(R.string.output_location_legacy)
             )
         }
 
@@ -492,13 +543,17 @@ object MediaSaver {
         val sameName = effectiveSourceName != null &&
             targetName.equals(effectiveSourceName, ignoreCase = true)
         runCatching {
-            if (!treeUri.isNullOrBlank()) {
-                val tree = DocumentFile.fromTreeUri(context, Uri.parse(treeUri))
-                if (tree != null) {
+            val treeString = treeUri
+            // A configured but unwritable folder falls back to the gallery on the
+            // real save; the preview must say so instead of promising the folder.
+            val fallbackToGallery = !treeString.isNullOrBlank()
+            if (!treeString.isNullOrBlank()) {
+                val tree = DocumentFile.fromTreeUri(context, Uri.parse(treeString))
+                if (tree != null && tree.canWrite()) {
                     val label = tree.name?.takeIf { it.isNotBlank() }
                     val existing = tree.findFile(targetName)?.takeIf { it.isFile }
                     val sourceDir = sourceParentPath(context, sourceUri)
-                    val treeDir = treeDirectoryPath(Uri.parse(treeUri))
+                    val treeDir = treeDirectoryPath(Uri.parse(treeString))
                     val sourceInTree = sourceDir != null && treeDir != null &&
                         sourceDir.canonicalPath == treeDir.canonicalPath
                     val protectSource = sameName &&
@@ -535,10 +590,11 @@ object MediaSaver {
                 }
                 return@runCatching SaveTargetPreview(
                     fileName = fileName,
-                    destinationLabel = galleryLabel,
+                    destinationLabel = context.getString(R.string.output_location_legacy),
                     existingOutput = existing && !protectSource,
                     willUseUniqueName = fileName != targetName,
-                    protectsSource = protectSource
+                    protectsSource = protectSource,
+                    willFallbackToGallery = fallbackToGallery
                 )
             }
             val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -561,7 +617,8 @@ object MediaSaver {
                 destinationLabel = galleryLabel,
                 existingOutput = existing != null && !protectSource,
                 willUseUniqueName = fileName != targetName,
-                protectsSource = protectSource
+                protectsSource = protectSource,
+                willFallbackToGallery = fallbackToGallery
             )
         }.getOrElse {
             SaveTargetPreview(

@@ -619,6 +619,17 @@ private fun BatchSummaryContent(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            // 音频自检重试/音轨仍缺失等警告以前只在单条结果页出现，
+                            // 批量里完全不可见（1.10.1）。
+                            if (item.warnings.isNotEmpty()) {
+                                Text(
+                                    text = item.warnings.joinToString("\n"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Row {
                                 item.savedUri?.let { savedUri ->
                                     TextButton(onClick = {

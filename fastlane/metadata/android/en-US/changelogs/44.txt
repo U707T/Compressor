@@ -1,0 +1,22 @@
+Compressor 1.10.1 fixes the remaining "saved file has no sound" feedback gaps and
+makes same-name overwriting behave the same on every destination:
+
+- If the forced audio re-encode still produces no audio track, the result says so
+  instead of reporting a clean success; batch items now record and show audio and
+  quality warnings.
+- When the audio encoder rejects the requested settings (multi-channel or extreme
+  bitrate), the export falls back to copying the source audio track instead of
+  failing outright.
+- Automatic retries no longer stack into up to six full re-encodes.
+- "Delete original video" only appears after the output was really saved; a
+  cancelled or failed share no longer counts as a copy.
+- Saving now blocks leaving the result screen, so a save in progress cannot be
+  deleted from the cache.
+- Custom SAF folders replaced same-name outputs again (they stopped doing so for
+  gallery/photo-picker sources); the save confirmation matches the real result.
+- Batch saves park the finished encode in app-private storage before copying, so
+  a process death during saving no longer loses it; retries clean up the
+  "unsaved" record afterwards.
+- The legacy CreateDocument path refuses to overwrite the source video and
+  reports the actual saved name, and API 24-28 saves no longer claim to be in the
+  gallery.

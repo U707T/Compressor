@@ -54,6 +54,8 @@
     <string name="start_compression">开始压缩</string>
     <string name="warning_safe_mode_retry">该视频为可变帧率或使用了非常规封装，Compressor 已用兼容模式重试（H.264、原始帧率、不做缩放）。</string>
     <string name="warning_audio_retry">首次导出丢失了音轨，Compressor 已强制带上音频重新编码一次。</string>
+    <string name="warning_audio_missing">强制重编码后成品仍不含音轨，保存的文件可能没有声音；请换一种编码器，或关闭音量调整后重新压缩。</string>
+    <string name="warning_audio_passthrough_fallback">音频编码器拒绝了当前设置，已改为直接复制源音轨（本次导出不应用音量调整）。</string>
     <string name="warning_hdr_tone_mapped">HDR 视频已转换为 SDR，以避免此设备上的编码器兼容性问题。如需保留 HDR，请使用 AV1。</string>
     <string name="warning_details">警告详情</string>
     <string name="dismiss">关闭</string>
@@ -89,6 +91,7 @@
     <string name="error_file_lost">文件丢失</string>
     <string name="error_export_failed">导出失败：%1$s</string>
     <string name="error_save_failed">保存失败：%1$s</string>
+    <string name="error_save_target_is_source">所选位置就是源视频本身。请换一个文件名，避免覆盖原视频。</string>
     <string name="error_gallery_entry">无法创建相册条目</string>
     <string name="error_unknown">未知错误</string>
     <string name="error_codec_unsupported">此视频编解码器不受您的设备硬件支持。</string>
@@ -172,6 +175,8 @@
     <string name="auto_save_photos_subtitle">压缩完成后自动保存视频</string>
     <string name="output_location_title">保存位置</string>
     <string name="output_location_default">相册 (Movies/Compressor)</string>
+    <string name="output_location_legacy">应用专属目录 (Android/data/…/Movies/Compressor)</string>
+    <string name="output_location_selected">所选位置</string>
     <string name="output_location_subtitle">压缩后的视频默认保存目录</string>
     <string name="output_location_reset_title">使用默认（照片）</string>
     <string name="output_location_reset_subtitle">重置保存位置为 电影/Compressor</string>
@@ -430,6 +435,7 @@
     <string name="save_target_protect_source">成品名与源视频相同，将改为另存为 %1$s；源视频不会被覆盖。</string>
     <string name="save_target_overwrite">%2$s 中已有同名文件 %1$s，将被替换；源视频不会被覆盖。</string>
     <string name="save_target_unique">模板名受保护或已被占用，将另存为 %1$s。</string>
+    <string name="save_target_fallback_gallery">自定义目录不可写，成品将改为保存到相册 (Movies/Compressor)。</string>
     <string name="save_target_location">保存位置：%1$s</string>
     <string name="save_target_confirm">保存</string>
     <string name="result_play_preview">播放预览</string>

@@ -144,6 +144,13 @@ data class CompressorUiState(
     val diskSpaceWarning: DiskSpaceWarning? = null,
     /** 保存前目标名预检；需要确认（覆盖同名/另存唯一名）时界面弹确认框。 */
     val saveTargetPreview: SaveTargetPreview? = null,
+    /**
+     * 预检时解析出的目标名。
+     *
+     * 含 `time`/`random` token 的模板每次求值都不同，预检与真正保存必须用同一个
+     * 名字，否则确认框里的「将保存为 X / 会覆盖 X」是错的。
+     */
+    val saveRequestedName: String? = null,
     /** 最近一次成功保存的成品/目录 URI，结果页据此提供播放与定位（A5）。 */
     val savedOutputUri: String? = null,
     val savedOutputLocationUri: String? = null,

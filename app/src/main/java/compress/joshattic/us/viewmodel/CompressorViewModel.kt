@@ -502,8 +502,9 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     @Volatile private var batchGeneration = 0
     /** Output names already used by successful saves in the current batch. */
     private val batchOutputNames = mutableSetOf<String>()
-    /** Source filenames of the current batch; never overwrite one of these. */
-    private val batchSourceNames = mutableSetOf<String>()
+    /** In-flight recovery retries, keyed by unsaved-output record id. */
+    private val retryingUnsavedIds =
+        java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private suspend fun probeTracksCached(context: Context, uri: Uri): TrackProbe =
         withContext(Dispatchers.IO) {
@@ -517,6 +518,17 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 fresh
             }
         }
+
+    /**
+     * Drops one cached probe.
+     *
+     * The cache is keyed by Uri, and the built-in browser selects files by path:
+     * a file replaced externally at the same path must not keep its old track
+     * info (which could wrongly say "no audio track").
+     */
+    private fun invalidateProbe(uri: Uri) {
+        synchronized(probeCache) { probeCache.remove(uri) }
+    }
 
     fun updateSelectedUri(context: Context, uri: Uri) {
         // 导出/批量进行中又收到新的选择（分享进来、从文件管理器"打开方式"打开另一条）：
@@ -543,6 +555,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             }
             return
         }
+        invalidateProbe(uri)
         viewModelScope.launch(Dispatchers.IO) { loadSelection(context, uri) }
     }
 
@@ -711,6 +724,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         originalMediaUri ?: uri
                     ),
                     saveTargetPreview = null,
+                    saveRequestedName = null,
                     diskSpaceWarning = null,
                     savedOutputUri = null,
                     savedOutputLocationUri = null
@@ -1441,11 +1455,15 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     fun prepareSingleSave(context: Context) {
         val state = _uiState.value
         if (state.isSaving || state.compressedUri == null) return
+        // Resolve the template name once: `time`/`random` tokens would otherwise
+        // produce a different name when the save actually runs.
+        val requestedName = compressedOutputFileName(state)
+        _uiState.update { it.copy(saveRequestedName = requestedName) }
         viewModelScope.launch {
             val preview = runCatching {
                 MediaSaver.previewTarget(
                     context = context,
-                    targetName = compressedOutputFileName(state),
+                    targetName = requestedName,
                     sourceName = state.originalName,
                     sourceUri = saveSourceUri(state),
                     treeUri = state.customOutputTreeUri
@@ -1462,7 +1480,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun requiresSaveConfirmation(preview: SaveTargetPreview): Boolean =
-        preview.existingOutput || preview.willUseUniqueName || preview.protectsSource
+        preview.existingOutput || preview.willUseUniqueName ||
+            preview.protectsSource || preview.willFallbackToGallery
 
     /** User confirmed «will replace / save as» (A4). */
     fun confirmSingleSave(context: Context) {
@@ -1827,6 +1846,9 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun reset() {
+        // A save (auto-save included) may still be copying the finished file out
+        // of cacheDir; clearing the cache here would delete its source mid-copy.
+        if (_uiState.value.isSaving) return
         clearCache()
 
         val defaultCodec = if (_uiState.value.supportedCodecs.contains(MimeTypes.VIDEO_H265)) {
@@ -1880,6 +1902,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 warnings = emptyList(),
                 hasShared = false,
                 saveTargetPreview = null,
+                saveRequestedName = null,
                 diskSpaceWarning = null,
                 savedOutputUri = null,
                 savedOutputLocationUri = null,
@@ -1927,6 +1950,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         val preparationGeneration = ++batchGeneration
         viewModelScope.launch(Dispatchers.IO) {
             val picked = uris.distinct()
+                .onEach { invalidateProbe(it) }
                 .map { uri ->
                     BatchItem(
                         uri = uri,
@@ -1967,6 +1991,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         error = null,
                         errorLog = null,
                         saveTargetPreview = null,
+                        saveRequestedName = null,
                         diskSpaceWarning = null,
                         savedOutputUri = null,
                         savedOutputLocationUri = null,
@@ -2039,15 +2064,13 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
 
         batchCancelled = false
         batchOutputNames.clear()
-        batchSourceNames.clear()
+        // Reserve both the requested and the actually-written name of finished
+        // items: a restored queue may otherwise generate a name equal to an output
+        // that was already saved in the interrupted run and replace it (1.10.1).
         state.batchItems
             .filter { it.status == BatchItemStatus.DONE }
-            .mapNotNull { it.outputName }
+            .flatMap { listOfNotNull(it.outputName, it.savedName) }
             .forEach { batchOutputNames.add(it.lowercase(Locale.US)) }
-        state.batchItems
-            .map { it.displayName }
-            .filter { it.isNotBlank() }
-            .forEach { batchSourceNames.add(it.lowercase(Locale.US)) }
         val generation = ++batchGeneration
         val tuning = resolveTuning(state)
         _uiState.update {
@@ -2123,9 +2146,6 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     continue
                 }
                 val loaded = _uiState.value
-                loaded.originalName?.takeIf { it.isNotBlank() }?.let {
-                    batchSourceNames.add(it.lowercase(Locale.US))
-                }
                 updateBatchItem(index, generation) {
                     it.copy(
                         displayName = loaded.originalName ?: it.displayName,
@@ -2166,6 +2186,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         it.copy(
                             status = BatchItemStatus.FAILED,
                             error = message,
+                            warnings = failedState.warnings,
                             pendingOutputPath = recoverablePath,
                             outputName = failedOutputName.takeIf { recoverablePath != null },
                             sourceName = failedState.originalName,
@@ -2180,15 +2201,24 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 val tempPath = _uiState.value.compressedUri?.path
                 val sourceName = _uiState.value.originalName
                 val outputName = nextBatchOutputName(compressedOutputFileName(_uiState.value))
+                // Park the finished encode in files/unsaved_batch/ *before* the
+                // cancellable copy. A process death during saving then leaves a
+                // recoverable file instead of one that init/clearCache deletes.
+                val parkedOutput = tempPath?.let { path ->
+                    withContext(Dispatchers.IO) { preserveUnsavedOutput(File(path), outputName) }
+                }
+                val savePath = parkedOutput?.absolutePath ?: tempPath
+                val itemWarnings = _uiState.value.warnings
                 updateBatchItem(index, generation) {
                     it.copy(
                         status = BatchItemStatus.SAVING,
                         resultSize = resultSize,
                         outputName = outputName,
                         sourceName = sourceName,
-                        // Register the finished file before the cancellable copy so a
-                        // cancel during saving still leaves a recoverable reference.
-                        pendingOutputPath = tempPath
+                        warnings = itemWarnings,
+                        // Registered before the copy so a cancel during saving still
+                        // leaves a recoverable reference.
+                        pendingOutputPath = savePath
                     )
                 }
                 val selectedUri = _uiState.value.selectedUri
@@ -2198,10 +2228,19 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 // 优先传解析出的真实 MediaStore 行，才能正确判断「同名目标是否就是源」
                 // 并恢复按原名替换旧成品（N2）。
                 val saveSourceUri = originalMediaUri ?: selectedUri
-                val outputFile = tempPath?.let(::File)
-                // Every queued video is a potential input in the destination
-                // folder; replacing a later item's file would destroy data.
-                val protectedSourceNames = batchSourceNames
+                val outputFile = savePath?.let(::File)
+                // Every *other* queued video is a potential input in the destination
+                // folder; replacing one would destroy data. The current item's own
+                // source name is deliberately excluded: MediaSaver protects it via
+                // the source-name check, and including it made batches never replace
+                // their own previous output while single saves did.
+                val protectedSourceNames = _uiState.value.batchItems
+                    .filterIndexed { idx, _ -> idx != index }
+                    .flatMap { listOf(it.displayName, it.sourceName) }
+                    .filterNotNull()
+                    .map { it.trim().lowercase(Locale.US) }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
                 val saveResult = if (outputFile == null) {
                     MediaSaver.SaveResult(getApplication<Application>().getString(R.string.error_file_lost))
                 } else {
@@ -2209,12 +2248,13 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 saveResult.savedName?.let { batchOutputNames.add(it.lowercase(Locale.US)) }
                 val saveError = saveResult.error
-                val recoverablePath = if (saveError == null || tempPath == null) {
-                    null
-                } else {
-                    withContext(Dispatchers.IO) {
+                val recoverablePath = when {
+                    saveError == null -> null
+                    parkedOutput != null -> parkedOutput.absolutePath
+                    tempPath != null -> withContext(Dispatchers.IO) {
                         preserveUnsavedOutput(File(tempPath), outputName)?.absolutePath ?: tempPath
                     }
+                    else -> null
                 }
                 if (saveError != null) {
                     registerUnsavedOutput(
@@ -2237,6 +2277,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         savedLocationUri = if (saveError == null) saveResult.locationUri?.toString() else null,
                         savedLocationLabel = if (saveError == null) saveResult.locationLabel else null,
                         resultSize = resultSize,
+                        warnings = itemWarnings,
                         pendingOutputPath = recoverablePath,
                         outputName = outputName,
                         sourceName = sourceName,
@@ -2251,6 +2292,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         resultBytes = resultSize,
                         replacedBytes = saveResult.replacedBytes
                     )
+                    // The saved copy is authoritative; drop the parked duplicate.
+                    parkedOutput?.let { runCatching { it.delete() } }
                 }
                 recordExportHistory(
                     result = saveResult,
@@ -2437,6 +2480,25 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    /**
+     * Removes one recovered-export record once its file has been saved for real.
+     *
+     * The parked file itself is left in place: `compressedUri` may still point at
+     * it for share/play fallback, and the normal 7-day / 2 GB cleanup removes it.
+     */
+    private fun forgetUnsavedOutput(filePath: String?) {
+        if (filePath.isNullOrBlank()) return
+        val current = _uiState.value.unsavedOutputs
+        val record = current.firstOrNull { it.filePath == filePath } ?: return
+        val updated = UnsavedOutputStore.remove(current, record.id)
+        _uiState.update { it.copy(unsavedOutputs = updated) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                UnsavedOutputStore.write(getApplication<Application>().filesDir, updated)
+            }
+        }
+    }
+
     /** Appends one save attempt (success or failure) to the export history (A5). */
     private fun recordExportHistory(
         result: MediaSaver.SaveResult,
@@ -2514,7 +2576,11 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         val treeUri = record.treeUriString ?: _uiState.value.customOutputTreeUri
+        // A save of a multi-gigabyte file takes seconds; a second tap must not
+        // start a second copy of the same record.
+        if (!retryingUnsavedIds.add(id)) return
         viewModelScope.launch(Dispatchers.IO) {
+          try {
             val sourceUri = record.sourceOriginalUriString?.let(Uri::parse)
                 ?: record.sourceUriString?.let(Uri::parse)
             val result = persistOutput(
@@ -2564,6 +2630,9 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     }
                 )
             }
+          } finally {
+            retryingUnsavedIds.remove(id)
+          }
         }
     }
 
@@ -2738,6 +2807,11 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
          */
         allowAudioRetry: Boolean = false,
         /**
+         * 音频编码器拒绝当前配置（多声道/极端码率等）时的兜底：不跑音量处理，
+         * 直接复制源音轨，避免本来能出片的导出只得到错误页。
+         */
+        forceAudioPassthrough: Boolean = false,
+        /**
          * 同一次逻辑导出（含自动重试）共用同一个 token；0 表示新开一次导出。
          */
         operationToken: Int = 0
@@ -2831,20 +2905,27 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 probe.aacProfile == android.media.MediaCodecInfo.CodecProfileLevel.AACObjectLC) &&
             sourceAudioBitrate > 0
 
-        val audioPassthrough = aacCompatible &&
-            !currentState.removeAudio &&
-            // 音频自检失败后的重试：强制走编码路径，不再依赖 passthrough。
-            // passthrough 一旦判定偏差就会静默丢音频，重试必须绕开它。
-            !allowAudioRetry &&
-            (if (safeMode) {
-                // 兼容模式：放弃音量处理，但**音频本身必须保留**。
-                // 旧注释写的是 "Skip the audio pipeline entirely"，实现上却只是走
-                // 直通（不跑 VolumeAudioProcessor），并没有移除音轨；保留直通即可。
-                true
-            } else {
-                currentState.audioVolume == 1f &&
-                    (currentState.audioBitrate == 0 || audioBitrateToUse == sourceAudioBitrate)
-            })
+        val audioPassthrough = if (forceAudioPassthrough) {
+            // The audio encoder rejected the requested settings (multi-channel or
+            // out-of-range bitrate). Copying the source track keeps the audio even
+            // though it costs the user's volume change.
+            aacCompatible && !currentState.removeAudio
+        } else {
+            aacCompatible &&
+                !currentState.removeAudio &&
+                // 音频自检失败后的重试：强制走编码路径，不再依赖 passthrough。
+                // passthrough 一旦判定偏差就会静默丢音频，重试必须绕开它。
+                !allowAudioRetry &&
+                (if (safeMode) {
+                    // 兼容模式：放弃音量处理，但**音频本身必须保留**。
+                    // 旧注释写的是 "Skip the audio pipeline entirely"，实现上却只是走
+                    // 直通（不跑 VolumeAudioProcessor），并没有移除音轨；保留直通即可。
+                    true
+                } else {
+                    currentState.audioVolume == 1f &&
+                        (currentState.audioBitrate == 0 || audioBitrateToUse == sourceAudioBitrate)
+                })
+        }
 
         // 探测失败不等于没有音轨：probe.shouldCarryAudio 在「确实无音轨」时才为
         // false，探测异常时按有音频处理，避免偶发失败让成品静默丢声。
@@ -2968,22 +3049,34 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                      // 兜底自检：源视频明明有音轨，成品却没有 —— 说明这条导出的音频
                      // 被某条分支静默丢弃了（探测偏差 / passthrough 误判 / OEM 编码器）。
                      // 与其交给用户发现「怎么没声音」，不如在这里重试一次强制编码音频。
-                     if (shouldIncludeAudio && !allowAudioRetry && !outputHasAudio(context, outputFile)) {
-                         activeTransformer = null
-                         _uiState.update { it.copy(isCompressing = false) }
-                         startCompression(
-                             context = context,
-                             forcedOutputMimeType = videoMimeType,
-                             additionalWarnings = additionalWarnings +
-                                 getApplication<Application>().getString(R.string.warning_audio_retry),
-                             allowHevcMuxerFallback = allowHevcMuxerFallback,
-                             completion = done,
-                             safeMode = safeMode,
-                             allowSafeModeRetry = allowSafeModeRetry,
-                             allowAudioRetry = true,
-                             operationToken = token
-                         )
-                         return@onCompleted
+                     if (shouldIncludeAudio && !outputHasAudio(context, outputFile)) {
+                         if (!allowAudioRetry) {
+                             activeTransformer = null
+                             _uiState.update { it.copy(isCompressing = false) }
+                             startCompression(
+                                 context = context,
+                                 forcedOutputMimeType = videoMimeType,
+                                 additionalWarnings = additionalWarnings +
+                                     getApplication<Application>().getString(R.string.warning_audio_retry),
+                                 allowHevcMuxerFallback = allowHevcMuxerFallback,
+                                 completion = done,
+                                 safeMode = safeMode,
+                                 allowSafeModeRetry = allowSafeModeRetry,
+                                 allowAudioRetry = true,
+                                 forceAudioPassthrough = forceAudioPassthrough,
+                                 operationToken = token
+                             )
+                             return@onCompleted
+                         }
+                         // The forced-audio retry also came back without a track.
+                         // Reporting a clean success here would be exactly the silent
+                         // "no sound" outcome the self-check exists to prevent.
+                         _uiState.update {
+                             it.copy(
+                                 warnings = it.warnings + getApplication<Application>()
+                                     .getString(R.string.warning_audio_missing)
+                             )
+                         }
                      }
 
                      _uiState.update { 
@@ -3029,6 +3122,36 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     val isUnexpectedRuntimeError =
                         exportException.errorCode == ExportException.ERROR_CODE_FAILED_RUNTIME_CHECK
 
+                    // The video encoder rejected the plan but the source audio is
+                    // AAC: the audio encoder settings are the likely culprit (5.1
+                    // source, out-of-range bitrate). Falling back to audio
+                    // passthrough keeps a playable export instead of failing it.
+                    val audioEncoderRejectedSettings = aacCompatible &&
+                        !currentState.removeAudio &&
+                        !forceAudioPassthrough &&
+                        exportException.errorCode == ExportException.ERROR_CODE_ENCODER_INIT_FAILED
+
+                    if (audioEncoderRejectedSettings && !done.isCompleted) {
+                        activeTransformer = null
+                        viewModelScope.launch(Dispatchers.Main) {
+                            _uiState.update { it.copy(isCompressing = false) }
+                            startCompression(
+                                context = context,
+                                forcedOutputMimeType = videoMimeType,
+                                additionalWarnings = additionalWarnings +
+                                    app.getString(R.string.warning_audio_passthrough_fallback),
+                                allowHevcMuxerFallback = allowHevcMuxerFallback,
+                                completion = done,
+                                safeMode = safeMode,
+                                allowSafeModeRetry = allowSafeModeRetry,
+                                allowAudioRetry = true,
+                                forceAudioPassthrough = true,
+                                operationToken = token
+                            )
+                        }
+                        return
+                    }
+
                     if (allowSafeModeRetry && isUnexpectedRuntimeError && !done.isCompleted) {
                         // e.g. Media3 1.11.0's frame-rate check on VFR sources, or an OEM
                         // pipeline rejecting the current configuration. Retry once with
@@ -3045,6 +3168,10 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                                 completion = done,
                                 safeMode = true,
                                 allowSafeModeRetry = false,
+                                // Keep the retry budget so a later audio self-check
+                                // cannot restart the whole chain (max 4 encodes).
+                                allowAudioRetry = allowAudioRetry,
+                                forceAudioPassthrough = forceAudioPassthrough,
                                 operationToken = token
                             )
                         }
@@ -3061,6 +3188,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                                 additionalWarnings = additionalWarnings + app.getString(R.string.warning_codec_fallback_h264),
                                 allowHevcMuxerFallback = false,
                                 completion = done,
+                                allowAudioRetry = allowAudioRetry,
+                                forceAudioPassthrough = forceAudioPassthrough,
                                 operationToken = token
                             )
                         }
@@ -3558,7 +3687,14 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         val name = item.outputName ?: compressedOutputFileName(state)
-        val protectedSourceNames = state.batchItems.map { it.displayName }.toSet()
+        // Exclude the retried item itself; MediaSaver already protects its source.
+        val protectedSourceNames = state.batchItems
+            .filterIndexed { idx, _ -> idx != index }
+            .flatMap { listOf(it.displayName, it.sourceName) }
+            .filterNotNull()
+            .map { it.trim().lowercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+            .toSet()
         updateBatchItem(index, generation) {
             it.copy(status = BatchItemStatus.SAVING, error = null)
         }
@@ -3574,7 +3710,10 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 treeUri = _uiState.value.customOutputTreeUri,
                 protectedSourceNames = protectedSourceNames
             )
-            if (saveResult.isSuccess) runCatching { file.delete() }
+            if (saveResult.isSuccess) {
+                runCatching { file.delete() }
+                forgetUnsavedOutput(file.absolutePath)
+            }
             saveResult.savedName?.let { batchOutputNames.add(it.lowercase(Locale.US)) }
             // 重试保存成功才计入节省；被替换的旧成品大小已在 SaveResult 里（L3）。
             if (saveResult.isSuccess) {
@@ -3648,14 +3787,18 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 saveError = null,
                 saveFallbackReason = null,
                 savedAsName = null,
-                unsavedOutputPath = null
+                unsavedOutputPath = null,
+                saveRequestedName = null
             )
         }
 
         viewModelScope.launch {
             val path = compressedUri.path
             val file = if (path != null) File(path) else null
-            val requestedName = compressedOutputFileName(currentState)
+            // Reuse the name resolved by the pre-flight when there was one, so the
+            // confirmation dialog and the actual file agree.
+            val requestedName = currentState.saveRequestedName
+                ?: compressedOutputFileName(currentState)
             val result = if (file == null || !file.exists()) {
                 MediaSaver.SaveResult(
                     getApplication<Application>().getString(R.string.error_file_lost)
@@ -3686,6 +3829,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     resultBytes = file.length(),
                     replacedBytes = result.replacedBytes
                 )
+                // Retrying a parked recovery file: it is now saved for real.
+                forgetUnsavedOutput(file.absolutePath)
             }
             // 单条保存失败同样要进「未保存成品」索引与历史，否则 A1 的恢复列表
             // 只能看到批量失败，单条数小时的编码仍要靠用户记住。
@@ -3738,8 +3883,10 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun saveToUri(context: Context, targetUri: Uri) {
-        // CreateDocument 的目标是用户当场指定的新文件，不会覆盖源视频。
-        runSave { file, _ -> MediaSaver.SaveResult(MediaSaver.copyToUri(context, targetUri, file)) }
+        // CreateDocument 的目标是用户当场指定的新文件；源文档身份由 MediaSaver
+        // 校验，避免用户选中源视频本体作为保存目标（旧系统默认路径）。
+        val sourceUri = saveSourceUri(_uiState.value)
+        runSave { file, _ -> MediaSaver.copyToUri(context, targetUri, file, sourceUri) }
     }
 
     private fun saveToCustomTree(context: Context, treeUri: Uri) {
