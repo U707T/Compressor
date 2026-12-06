@@ -43,6 +43,7 @@ import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import compress.joshattic.us.BuildConfig
 import compress.joshattic.us.codec.CodecCapabilities
+import compress.joshattic.us.codec.Media3AudioProbe
 import compress.joshattic.us.R
 import compress.joshattic.us.model.BatchItem
 import compress.joshattic.us.model.BatchItemStatus
@@ -3407,7 +3408,25 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 if (video != null && audioMime != null) break
             }
-            return TrackProbe(video, audioMime, audioBitrate, aacProfile, probeSucceeded = true)
+            val platformProbe = TrackProbe(video, audioMime, audioBitrate, aacProfile, probeSucceeded = true)
+            if (platformProbe.hasAudio) return platformProbe
+            // 平台解析器有时描述不了容器里的音轨（例如 MP4 里以 ipcm 条目存放的
+            // 未压缩 PCM）。导出用的是 Media3 解析器，它能读这类音轨；这里用同一套
+            // 解析器复核一次，避免把真实存在的音轨当成「源本来无声」而静默剥掉。
+            val fallbackAudio = runCatching {
+                Media3AudioProbe.findAudioFormat(context, uri)
+            }.getOrNull()
+            val fallbackMime = fallbackAudio?.sampleMimeType
+            if (fallbackMime != null) {
+                return TrackProbe(
+                    video = video,
+                    audioMime = fallbackMime,
+                    audioBitrate = fallbackAudio.bitrate.takeIf { it > 0 } ?: 0,
+                    aacProfile = -1,
+                    probeSucceeded = true
+                )
+            }
+            return platformProbe
         } catch (e: Exception) {
             e.printStackTrace()
         } finally {

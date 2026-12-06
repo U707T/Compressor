@@ -1,0 +1,11 @@
+Compressor 2.0.0 fixes silent output for videos whose audio track the platform
+media stack cannot describe (for example uncompressed PCM stored as `ipcm` in an
+MP4):
+
+- When the platform extractor reports "no audio track", Compressor now asks
+  Media3's own MP4 extractor - the same parser the export uses - whether the file
+  actually carries audio. If it does, the audio is kept and re-encoded instead of
+  being silently stripped.
+- The version is now 2.0.0 because the probe decision affects every source file.
+- Adds a robustness test for the new probe (non-MP4 input must not throw or
+  report a track).

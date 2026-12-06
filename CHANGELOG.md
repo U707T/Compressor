@@ -3,6 +3,33 @@
 All notable changes to this fork of Compressor are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0] — 2026-12-06
+
+### Fixed
+
+- **部分视频压缩后没声音：平台解析器描述不了的音轨被当成「源没有音频」。**
+  典型例子是 MP4 里用 `ipcm` 条目存放的未压缩 PCM（48 kHz 立体声）：音轨本身完好，
+  Android 平台 `MediaExtractor` 可能跳过这条轨道，于是探测结果 `audioMime == null`，
+  代码按「源没有音轨」直接 `setRemoveAudio(true)` —— 成品静音，而且不会触发音频自检
+  与警告（因为 App 认为源本来无声）。
+  现在探测阶段在平台判定「无音轨」时会用 **Media3 自带的 `Mp4Extractor` 复核一次**
+  （导出管线用的就是这套解析器，它支持 `ipcm`/`fpcm`）；确认存在音轨就继续走音频
+  转码，成品保留声音，探测与导出对同一个文件得出同一结论。
+
+### Changed
+
+- 版本号提升为 `2.0.0` / `versionCode 45`：音轨探测行为变化会影响所有源文件的决策，
+  按语义化版本以主版本号标记。
+
+### Tests
+
+- 新增 `Media3AudioProbe` 的健壮性用例：非 MP4 数据不会抛异常、也不会误报音轨。
+- 既有 1.10.1 的回归用例与 CI 流程保持不变。
+
+### Docs
+
+- README 补充「特殊音轨格式（PCM-in-MP4）也能保留声音」的说明。
+
 ## [1.10.1] — 2026-12-06
 
 本轮针对 1.10.0 审计确认的问题做修复，重点是「成品没声音」的残留反馈缺口、
