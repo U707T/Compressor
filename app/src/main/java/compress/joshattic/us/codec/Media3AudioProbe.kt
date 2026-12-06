@@ -8,6 +8,7 @@ import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DataReader
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.extractor.DefaultExtractorInput
 import androidx.media3.extractor.Extractor
@@ -46,6 +47,25 @@ object Media3AudioProbe {
                         if (type == C.TRACK_TYPE_AUDIO && audioFormat == null) {
                             audioFormat = format
                         }
+                    }
+
+                    override fun sampleData(
+                        input: DataReader,
+                        length: Int,
+                        allowEndOfInput: Boolean,
+                        sampleDataPart: Int
+                    ): Int {
+                        // Discard rather than buffer: the probe never needs samples.
+                        var remaining = length
+                        var total = 0
+                        val buffer = ByteArray(minOf(length, 8192).coerceAtLeast(1))
+                        while (remaining > 0) {
+                            val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+                            if (read == C.RESULT_END_OF_INPUT) break
+                            total += read
+                            remaining -= read
+                        }
+                        return total
                     }
 
                     override fun sampleData(
@@ -110,6 +130,9 @@ object Media3AudioProbe {
                 }
             } catch (_: StopParsing) {
                 // All track formats have been reported.
+            } catch (_: Exception) {
+                // Track formats are reported before samples, so a later parse
+                // error must not discard an already discovered audio track.
             }
             collector.audioFormat
         } catch (_: Exception) {
@@ -120,7 +143,7 @@ object Media3AudioProbe {
     }
 
     private fun open(dataSource: DataSource, uri: Uri, position: Long): Long {
-        val remaining = dataSource.open(DataSpec(uri, position, C.LENGTH_UNSET))
-        return if (remaining == C.LENGTH_UNSET) 0L else remaining
+        val remaining = dataSource.open(DataSpec(uri, position, C.LENGTH_UNSET.toLong()))
+        return if (remaining == C.LENGTH_UNSET.toLong()) 0L else remaining
     }
 }
