@@ -331,7 +331,6 @@
     <string name="batch_saved_to_folder">已保存到 %1$s</string>
     <string name="batch_saved_to_gallery_fallback">自定义目录 %1$s 不可写，成品已保存到 Movies/Compressor</string>
     <string name="batch_saved_to_mixed">已保存到 %1$s，其中 %2$d 个成品因自定义目录不可写改存到 Movies/Compressor</string>
-    <string name="batch_fallback_title">自定义目录不可写，以下成品已改存到 Movies/Compressor</string>
     <string name="batch_unique_names_title">以下成品按唯一名称保存，避免覆盖源视频</string>
     <string name="batch_remove_item">从队列移除</string>
     <string name="batch_add_more">继续添加视频</string>
