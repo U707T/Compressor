@@ -103,7 +103,7 @@ class CompressorViewModelTest {
     @Test
     fun saveErrorMentionsCustomFolderWhenTheFallbackAlsoFailed() {
         // Y1：自定义目录不可写 + 相册也失败时，不能只显示相册的错误原因。
-        assertNull(viewModel.describeSaveError(MediaSaver.SaveResult(error = "No output stream")))
+        assertNull(viewModel.describeSaveError(MediaSaver.SaveResult()))
         assertEquals(
             "No output stream (Folder not writable)",
             viewModel.describeSaveError(

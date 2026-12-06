@@ -106,16 +106,14 @@ object MediaSaver {
     internal fun isSameDocument(context: Context, targetUri: Uri, sourceUri: Uri?): Boolean {
         if (sourceUri == null) return false
         if (targetUri == sourceUri) return true
-        val targetScheme = targetUri.scheme?.lowercase(Locale.US)
-        val sourceScheme = sourceUri.scheme?.lowercase(Locale.US)
-        if (targetScheme == "file" && sourceScheme == "file") {
-            val targetPath = targetUri.path
-            val sourcePath = sourceUri.path
-            if (targetPath == null || sourcePath == null) return false
+        val targetPath = resolvableFilePath(context, targetUri)
+        val sourcePath = resolvableFilePath(context, sourceUri)
+        if (targetPath != null && sourcePath != null) {
             return runCatching {
-                File(targetPath).canonicalPath == File(sourcePath).canonicalPath
+                targetPath.canonicalPath == sourcePath.canonicalPath
             }.getOrDefault(false)
         }
+        // Fallbacks for locations that cannot be mapped to a local path.
         val targetDocId = runCatching { DocumentsContract.getDocumentId(targetUri) }.getOrNull()
         val sourceDocId = runCatching { DocumentsContract.getDocumentId(sourceUri) }.getOrNull()
         if (targetDocId != null && targetDocId == sourceDocId) return true
@@ -126,6 +124,39 @@ object MediaSaver {
         val targetId = runCatching { ContentUris.parseId(targetUri) }.getOrNull()
         val sourceId = runCatching { ContentUris.parseId(sourceUri) }.getOrNull()
         return targetId != null && targetId == sourceId
+    }
+
+    /**
+     * Best-effort local file behind a `file://` or `content://` URI.
+     *
+     * A `CreateDocument` target is a SAF document URI; comparing its document id
+     * with a `file://` or MediaStore source id alone never matches, so both sides
+     * are mapped to their real path when possible.
+     */
+    private fun resolvableFilePath(context: Context, uri: Uri): File? {
+        return try {
+            when (uri.scheme?.lowercase(Locale.US)) {
+                "file" -> uri.path?.let(::File)
+                "content" -> {
+                    val documentId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+                    val fromDocument = documentId?.let(::documentIdToFile)
+                    if (fromDocument != null) {
+                        fromDocument
+                    } else {
+                        val relativePath = queryRelativePath(context, uri)
+                        val name = sourceDisplayName(context, uri)
+                        if (relativePath == null || name == null) {
+                            null
+                        } else {
+                            File(File(Environment.getExternalStorageDirectory(), relativePath), name)
+                        }
+                    }
+                }
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**
@@ -368,12 +399,15 @@ object MediaSaver {
         // 或源位置无法判断，宁可新建一个不冲突的名字，绝不原地截断源文件。
         val existing = findGalleryEntry(context, collection, relativePath, targetName)
         val existingIsSource = existing != null && isSameMediaEntry(existing, sourceUri)
-        val protectSource = (sameName && (sourceInGallery || sourceDir == null)) || existingIsSource
-        // Another queued video may already live at this name in the gallery;
-        // replacing it would destroy that input before it is compressed.
-        val protectQueuedInput = reservedInputName && existing != null
-
-        val mustKeepDistinctName = protectSource || protectQueuedInput
+        val existingExists = existing != null
+        val mustKeepDistinctName = mustKeepDistinctGalleryName(
+            sameName = sameName,
+            sourceDirKnown = sourceDir != null,
+            sourceInGallery = sourceInGallery,
+            existingIsSource = existingIsSource,
+            reservedInputName = reservedInputName,
+            existingExists = existingExists
+        )
         val nameToWrite = if (mustKeepDistinctName) {
             uniqueGalleryName(context, collection, relativePath, targetName)
         } else {
@@ -744,6 +778,28 @@ object MediaSaver {
             .joinToString("/") { it.lowercase(Locale.US) }
         return normalize(expected) == normalize(actual)
     }
+
+    /**
+     * Decides whether a gallery save must use a unique name instead of replacing
+     * a same-name entry. Extracted as a pure function so it can be unit tested
+     * without a `ContentResolver` (Robolectric shadows/finals make the resolver's
+     * `query` overloads un-mockable).
+     *
+     * Replace only when the target is certainly not the source: the source's
+     * directory is known, it is outside Movies/Compressor, the existing row is a
+     * different MediaStore row, and no other queued input owns that name.
+     */
+    internal fun mustKeepDistinctGalleryName(
+        sameName: Boolean,
+        sourceDirKnown: Boolean,
+        sourceInGallery: Boolean,
+        existingIsSource: Boolean,
+        reservedInputName: Boolean,
+        existingExists: Boolean
+    ): Boolean =
+        existingIsSource ||
+            (sameName && (sourceInGallery || !sourceDirKnown)) ||
+            (reservedInputName && existingExists)
 
     /** 跑一条只查 `_ID` 的查询，返回第一条命中的 id。 */
     private fun queryEntryId(

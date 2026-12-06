@@ -1564,7 +1564,13 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     /** Readable label for the configured destination ("Photos (…)" or folder name). */
     internal fun destinationLabel(treeUri: String?): String {
         if (treeUri.isNullOrBlank()) {
-            return getApplication<Application>().getString(R.string.output_location_default)
+            // API 24-28 saves go to the app-specific Movies folder, not the gallery.
+            val fallback = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                R.string.output_location_legacy
+            } else {
+                R.string.output_location_default
+            }
+            return getApplication<Application>().getString(fallback)
         }
         return _uiState.value.customOutputFolderName?.takeIf { it.isNotBlank() } ?: treeUri
     }
@@ -3809,6 +3815,9 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             // 保存失败时把成品移出 cacheDir：否则用户离开结果页或下次启动时
             // clearCache() 会删掉数小时的编码。移到 files/unsaved_batch/ 后
             // 结果页仍能重试保存/分享，reset() 也不会再删它（Y2）。
+            // Capture the size before the file is moved: afterwards the original
+            // path no longer exists and the history would show 0 B.
+            val encodedSize = file?.takeIf { it.exists() }?.length() ?: 0L
             val preservedPath = if (!result.isSuccess && file != null && file.exists()) {
                 withContext(Dispatchers.IO) {
                     UnsavedOutputs.preserve(
@@ -3848,7 +3857,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             recordExportHistory(
                 result = result,
                 requestedName = requestedName,
-                sizeBytes = file?.length() ?: 0L,
+                sizeBytes = encodedSize,
                 originalBytes = currentState.originalSize,
                 sourceName = currentState.originalName
             )
