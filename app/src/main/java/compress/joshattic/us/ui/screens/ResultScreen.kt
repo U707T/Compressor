@@ -30,6 +30,8 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -68,6 +70,8 @@ fun ResultScreen(
     state: CompressorUiState, 
     onShare: () -> Unit,
     onSave: () -> Unit,
+    onPlay: () -> Unit,
+    onOpenLocation: () -> Unit,
     onDeleteOriginal: () -> Unit,
     onCompressAnother: () -> Unit,
     onBack: () -> Unit
@@ -319,6 +323,38 @@ fun ResultScreen(
             )
         }
 
+        // A5：保存成功后给「播放成品」「打开所在目录」，不用让用户自己去相册里找。
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TextButton(onClick = onPlay, modifier = Modifier.weight(1f)) {
+                Icon(
+                    Icons.Outlined.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    stringResource(
+                        if (state.saveSuccess) R.string.records_play else R.string.result_play_preview
+                    )
+                )
+            }
+            if (state.saveSuccess && state.savedOutputLocationUri != null) {
+                TextButton(onClick = onOpenLocation, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        Icons.Outlined.FolderOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.records_open_folder))
+                }
+            }
+        }
+
         // 输出可能按原名覆盖了源视频本身（自定义目录 + 文件名模板不含额外后缀）。
         // 这种情况下「删除原视频」删的就是刚存好的成品，必须隐藏按钮。
         val outputReplacedSource = state.outputOverwroteSource
@@ -327,6 +363,13 @@ fun ResultScreen(
                 state.selectedUri != null &&
                 canDeleteSelectedVideo(context, state.selectedUri)
         var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+        // 删除不可逆，确认框必须能核对「删的是哪个文件」：照片选择器场景是按文件
+        // 大小反查出对象的，只给通用文案用户无法确认（B4）。解析不到时退回 URI 摘要。
+        val deleteTargetName = state.originalName?.takeIf { it.isNotBlank() }
+            ?: state.selectedUri?.toString()
+            ?: "-"
+        val deleteTargetLocation = state.sourceLocationLabel?.takeIf { it.isNotBlank() }
+            ?: state.selectedUri?.toString()
 
         AnimatedVisibility(
             visible = canShowDelete,
@@ -417,15 +460,37 @@ fun ResultScreen(
                     )
                 },
                 text = {
-                    Text(
-                        stringResource(
-                            if (state.saveSuccess || state.hasShared) {
-                                R.string.delete_original_confirm_message
-                            } else {
-                                R.string.delete_original_confirm_unsaved_message
-                            }
+                    Column {
+                        Text(
+                            stringResource(
+                                if (state.saveSuccess || state.hasShared) {
+                                    R.string.delete_original_confirm_message
+                                } else {
+                                    R.string.delete_original_confirm_unsaved_message
+                                }
+                            )
                         )
-                    )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = stringResource(R.string.delete_confirm_target, deleteTargetName),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!deleteTargetLocation.isNullOrBlank()) {
+                            Text(
+                                text = stringResource(
+                                    R.string.delete_confirm_location,
+                                    deleteTargetLocation
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 },
                 confirmButton = {
                     TextButton(

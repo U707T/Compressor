@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -33,7 +34,8 @@ fun rememberSearchableSettings(
     onNavigateToVideo: () -> Unit,
     onNavigateToAudio: () -> Unit,
     onNavigateToAbout: () -> Unit,
-    onNavigateToPerformance: () -> Unit = {}
+    onNavigateToPerformance: () -> Unit = {},
+    onNavigateToRecords: () -> Unit = {}
 ): List<SearchableSetting> {
     val displayTitle = stringResource(R.string.general_settings_title)
     val presetsTitle = stringResource(R.string.tab_presets)
@@ -41,6 +43,8 @@ fun rememberSearchableSettings(
     val audioTitle = stringResource(R.string.tab_audio)
     val performanceTitle = stringResource(R.string.performance_title)
     val aboutTitle = stringResource(R.string.about_compressor_title)
+    val recordsTitle = stringResource(R.string.records_entry_title)
+    val recordsSubtitle = stringResource(R.string.records_entry_desc)
 
     val categoryDisplaySubtitle = stringResource(R.string.category_display_subtitle)
     val categoryPresetsSubtitle = stringResource(R.string.category_presets_subtitle)
@@ -151,7 +155,8 @@ fun rememberSearchableSettings(
         presetsTitle,
         videoTitle,
         audioTitle,
-        aboutTitle
+        aboutTitle,
+        recordsTitle
     ) {
         val settings = mutableListOf<SearchableSetting>()
 
@@ -160,6 +165,7 @@ fun rememberSearchableSettings(
         settings.add(SearchableSetting(presetsTitle, categoryPresetsSubtitle, presetsTitle, "presets", Icons.Outlined.BookmarkBorder, onNavigateToPresets))
         settings.add(SearchableSetting(videoTitle, categoryVideoSubtitle, videoTitle, "video", Icons.Default.Movie, onNavigateToVideo))
         settings.add(SearchableSetting(audioTitle, categoryAudioSubtitle, audioTitle, "audio", Icons.Default.MusicNote, onNavigateToAudio))
+        settings.add(SearchableSetting(recordsTitle, recordsSubtitle, recordsTitle, "records", Icons.Outlined.FolderOpen, onNavigateToRecords))
         settings.add(SearchableSetting(aboutTitle, versionFormat, aboutTitle, "about", Icons.Default.Info, onNavigateToAbout))
 
         // 2. Display / General

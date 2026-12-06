@@ -12,11 +12,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
+import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import androidx.annotation.OptIn
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.edit
@@ -52,13 +54,24 @@ import compress.joshattic.us.model.DefaultAudioConfig
 import compress.joshattic.us.model.DefaultVideoConfig
 import compress.joshattic.us.model.QualityPreset
 import compress.joshattic.us.model.QualityPresetConfig
+import compress.joshattic.us.model.SaveTargetPreview
 import compress.joshattic.us.model.TargetSizePreset
 import compress.joshattic.us.model.VideoPickerMode
+import compress.joshattic.us.storage.BatchQueueItemSnapshot
+import compress.joshattic.us.storage.BatchQueueSnapshot
+import compress.joshattic.us.storage.BatchQueueStore
+import compress.joshattic.us.storage.ExportHistoryEntry
+import compress.joshattic.us.storage.ExportHistoryStore
 import compress.joshattic.us.storage.MediaSaver
+import compress.joshattic.us.storage.UnsavedOutputRecord
+import compress.joshattic.us.storage.UnsavedOutputStore
 import compress.joshattic.us.storage.UnsavedOutputs
 import compress.joshattic.us.service.CompressionForegroundService
 import compress.joshattic.us.utils.DeleteMediaResult
 import compress.joshattic.us.utils.DeviceProfile
+import compress.joshattic.us.utils.DiskSpaceEstimate
+import compress.joshattic.us.utils.DiskSpacePurpose
+import compress.joshattic.us.utils.DiskSpaceWarning
 import compress.joshattic.us.utils.EncoderTuning
 import compress.joshattic.us.utils.HardwareUtils
 import compress.joshattic.us.utils.PerformanceMode
@@ -202,24 +215,195 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         ) }
         checkSupportedCodecs()
         clearCache()
-        pruneUnsavedOutputs()
+        refreshUnsavedOutputs(prune = true)
+        loadExportHistory()
+        loadInterruptedBatch()
         loadDeviceProfile()
     }
 
     /**
-     * Drops recovered exports that outlived the retention window.
+     * Reloads the «finished but not saved» index and reconciles it with the files
+     * that actually exist in `files/unsaved_batch/` (A1).
      *
-     * `files/unsaved_batch/` keeps finished encodes whose save failed, but it has no
-     * UI entry yet; without pruning it would grow forever. Pruning runs once per
-     * process start, when no batch or result screen can still reference the files.
+     * Pruning only runs once per process start; afterwards the index is refreshed
+     * after every preserve/retry/delete so the list cannot show a file the system
+     * or the user already removed.
      */
-    private fun pruneUnsavedOutputs() {
+    private fun refreshUnsavedOutputs(prune: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val filesDir = app.filesDir
             runCatching {
-                UnsavedOutputs.prune(
-                    UnsavedOutputs.directory(getApplication<Application>().filesDir)
-                )
+                val recoveryDir = UnsavedOutputs.directory(filesDir)
+                if (prune) UnsavedOutputs.prune(recoveryDir)
+                val stored = UnsavedOutputStore.read(filesDir)
+                val existing = UnsavedOutputStore.reconcile(stored) { path ->
+                    runCatching { File(path).isFile }.getOrDefault(false)
+                }
+                // 1.9.6 及更早版本只把成品移进 unsaved_batch、没有索引文件；升级后
+                // 这些成品也必须出现在恢复列表里，否则「数小时的编码」就只剩目录里
+                // 一个用户看不到的文件。这里把索引之外的真实文件补登记。
+                val knownPaths = existing.mapTo(mutableSetOf<String>()) { record ->
+                    runCatching { File(record.filePath).canonicalPath }
+                        .getOrDefault(record.filePath)
+                }
+                val adopted = recoveryDir.listFiles()
+                    ?.filter { it.isFile }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.filter { file ->
+                        runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+                            .let { it !in knownPaths }
+                    }
+                    ?.map { file ->
+                        UnsavedOutputRecord(
+                            id = UUID.randomUUID().toString(),
+                            filePath = file.absolutePath,
+                            displayName = file.name,
+                            sizeBytes = file.length(),
+                            createdAt = file.lastModified()
+                        )
+                    }
+                    ?: emptyList()
+                val merged = (existing + adopted)
+                    .sortedByDescending { it.createdAt }
+                    .take(UnsavedOutputStore.MAX_RECORDS)
+                if (adopted.isNotEmpty() || existing.size != stored.size) {
+                    runCatching { UnsavedOutputStore.write(filesDir, merged) }
+                }
+                _uiState.update { it.copy(unsavedOutputs = merged) }
             }
+        }
+    }
+
+    private fun exportHistoryFile() = getApplication<Application>().filesDir
+
+    private fun loadExportHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val entries = runCatching { ExportHistoryStore.read(exportHistoryFile()) }
+                .getOrDefault(emptyList())
+            _uiState.update { it.copy(exportHistory = entries) }
+        }
+    }
+
+    /**
+     * Restores the «batch was interrupted» prompt (A2).
+     *
+     * The queue snapshot is written on every meaningful batch transition; if the
+     * process dies the last write is what the user gets to resume. Nothing is
+     * applied here — the UI asks first, and [resumeInterruptedBatch] is explicit.
+     */
+    private fun loadInterruptedBatch() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val snapshot = runCatching { BatchQueueStore.read(getApplication<Application>().filesDir) }
+                .getOrNull() ?: return@launch
+            if (snapshot.items.isEmpty()) return@launch
+            pendingBatchSnapshot = snapshot
+            _uiState.update {
+                // Never offer a stale queue on top of one that is already loaded.
+                if (it.batchItems.isNotEmpty() || it.batchActive) it
+                else it.copy(hasInterruptedBatch = true)
+            }
+        }
+    }
+
+    /** The snapshot behind [CompressorUiState.hasInterruptedBatch]. */
+    private var pendingBatchSnapshot: BatchQueueSnapshot? = null
+
+    /** Rebuilds the queue from the last persisted snapshot (A2). */
+    fun resumeInterruptedBatch() {
+        val snapshot = pendingBatchSnapshot ?: return
+        pendingBatchSnapshot = null
+        val items = snapshot.items.map { item ->
+            BatchItem(
+                uri = Uri.parse(item.uriString),
+                displayName = item.displayName,
+                originalSize = item.originalSize,
+                // Anything that was mid-flight when the process died becomes
+                // pending again; completed saves stay DONE.
+                status = runCatching { BatchItemStatus.valueOf(item.statusName) }
+                    .getOrDefault(BatchItemStatus.PENDING)
+                    .let { if (it == BatchItemStatus.DONE) it else BatchItemStatus.PENDING },
+                resultSize = item.resultSize,
+                outputName = item.outputName,
+                sourceName = item.sourceName,
+                sourceUriString = item.sourceUriString,
+                sourceOriginalUriString = item.sourceOriginalUriString,
+                savedName = item.savedName,
+                savedUri = item.savedUri,
+                savedLocationUri = item.savedLocationUri,
+                savedLocationLabel = item.savedLocationLabel
+            )
+        }
+        _uiState.update {
+            it.copy(
+                hasInterruptedBatch = false,
+                batchItems = items,
+                batchActive = false,
+                batchIndex = -1,
+                batchSummary = null,
+                batchOverallProgress = 0f,
+                selectedUri = null,
+                compressedUri = null,
+                compressedSize = 0L,
+                currentOutputSize = 0L,
+                isCompressing = false,
+                progress = 0f,
+                error = null,
+                errorLog = null
+            )
+        }
+        persistBatchQueue()
+    }
+
+    /** Drops the persisted snapshot without restoring it (A2). */
+    fun discardInterruptedBatch() {
+        pendingBatchSnapshot = null
+        _uiState.update { it.copy(hasInterruptedBatch = false) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { BatchQueueStore.clear(getApplication<Application>().filesDir) }
+        }
+    }
+
+    /**
+     * Writes the current queue to disk (A2).
+     *
+     * Called at every item transition instead of on every progress tick: the
+     * progress value itself is cheap to lose (a restored item re-encodes from the
+     * start anyway), the queue and its completed items are what matters.
+     */
+    private fun persistBatchQueue() {
+        val state = _uiState.value
+        val items = state.batchItems
+        if (items.isEmpty() || state.batchSummary != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { BatchQueueStore.clear(getApplication<Application>().filesDir) }
+            }
+            return
+        }
+        val snapshot = BatchQueueSnapshot(
+            items = items.map { item ->
+                BatchQueueItemSnapshot(
+                    uriString = item.uri.toString(),
+                    displayName = item.displayName,
+                    originalSize = item.originalSize,
+                    statusName = item.status.name,
+                    outputName = item.outputName,
+                    sourceName = item.sourceName,
+                    sourceUriString = item.sourceUriString,
+                    sourceOriginalUriString = item.sourceOriginalUriString,
+                    savedName = item.savedName,
+                    resultSize = item.resultSize,
+                    savedUri = item.savedUri,
+                    savedLocationUri = item.savedLocationUri,
+                    savedLocationLabel = item.savedLocationLabel
+                )
+            },
+            currentIndex = state.batchCurrentItemIndex.takeIf { it >= 0 } ?: state.batchIndex,
+            currentProgress = state.progress.coerceIn(0f, 1f),
+            savedAt = System.currentTimeMillis()
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { BatchQueueStore.write(getApplication<Application>().filesDir, snapshot) }
         }
     }
 
@@ -520,7 +704,16 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     isOriginalDeleted = false,
                     isDeletingOriginal = false,
                     deleteOriginalError = null,
-                    hasShared = false
+                    hasShared = false,
+                    // 删除原视频确认框要能显示「删的是哪个文件、在哪个目录」（B4）。
+                    sourceLocationLabel = MediaSaver.describeSourceLocation(
+                        context,
+                        originalMediaUri ?: uri
+                    ),
+                    saveTargetPreview = null,
+                    diskSpaceWarning = null,
+                    savedOutputUri = null,
+                    savedOutputLocationUri = null
                 ).autoAdjust(defaultTargetMb)
             }
 
@@ -1240,14 +1433,121 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    /**
+     * Save pre-flight (A3/A4): resolves the expected target name first, asks for
+     * confirmation only when something is actually replaced or renamed, then
+     * checks the destination's free space before writing anything.
+     */
+    fun prepareSingleSave(context: Context) {
+        val state = _uiState.value
+        if (state.isSaving || state.compressedUri == null) return
+        viewModelScope.launch {
+            val preview = runCatching {
+                MediaSaver.previewTarget(
+                    context = context,
+                    targetName = compressedOutputFileName(state),
+                    sourceName = state.originalName,
+                    sourceUri = saveSourceUri(state),
+                    treeUri = state.customOutputTreeUri
+                )
+            }.getOrNull()
+            if (preview == null || !requiresSaveConfirmation(preview)) {
+                // 没有冲突/改名就不弹框，保持一次点击完成保存（A4 只把隐含行为
+                // 变成可见确认，不能给正常保存加一步）。
+                continueSingleSave(context)
+                return@launch
+            }
+            _uiState.update { it.copy(saveTargetPreview = preview) }
+        }
+    }
+
+    private fun requiresSaveConfirmation(preview: SaveTargetPreview): Boolean =
+        preview.existingOutput || preview.willUseUniqueName || preview.protectsSource
+
+    /** User confirmed «will replace / save as» (A4). */
+    fun confirmSingleSave(context: Context) {
+        _uiState.update { it.copy(saveTargetPreview = null) }
+        continueSingleSave(context)
+    }
+
+    fun dismissSaveTargetPreview() {
+        _uiState.update { it.copy(saveTargetPreview = null) }
+    }
+
+    /** Free-space check right before the copy; a missing reading never blocks (A3). */
+    private fun continueSingleSave(context: Context) {
+        val state = _uiState.value
+        val outputFile = state.compressedUri?.path?.let(::File)
+        if (outputFile == null || !outputFile.exists()) {
+            performSingleSave(context)
+            return
+        }
+        val required = DiskSpaceEstimate.saveRequiredBytes(outputFile.length())
+        val free = freeBytesForDestination(context, state.customOutputTreeUri)
+        if (DiskSpaceEstimate.isInsufficient(free, required)) {
+            _uiState.update {
+                it.copy(
+                    diskSpaceWarning = DiskSpaceWarning(
+                        purpose = DiskSpacePurpose.SINGLE_SAVE,
+                        requiredBytes = required,
+                        freeBytes = free,
+                        targetLabel = destinationLabel(state.customOutputTreeUri)
+                    )
+                )
+            }
+            return
+        }
+        performSingleSave(context)
+    }
+
+    /** User chose «save anyway» after the capacity warning (A3). */
+    fun confirmSingleSaveDespiteLowSpace(context: Context) {
+        _uiState.update { it.copy(diskSpaceWarning = null) }
+        performSingleSave(context)
+    }
+
+    fun dismissDiskSpaceWarning() {
+        _uiState.update { it.copy(diskSpaceWarning = null) }
+    }
+
     /** Saves using the configured location: custom SAF folder, or default Photos gallery. */
-    fun saveCompressedOutput(context: Context) {
+    private fun performSingleSave(context: Context) {
         val treeUri = _uiState.value.customOutputTreeUri
         if (!treeUri.isNullOrBlank()) {
             saveToCustomTree(context, Uri.parse(treeUri))
         } else {
             saveToGallery(context)
         }
+    }
+
+    /** Available bytes on the destination volume, or -1 when it cannot be read. */
+    private fun freeBytesForDestination(context: Context, treeUri: String?): Long {
+        val directory = destinationDirectory(context, treeUri) ?: return -1L
+        return runCatching { StatFs(directory.absolutePath).availableBytes }.getOrDefault(-1L)
+    }
+
+    private fun destinationDirectory(context: Context, treeUri: String?): File? {
+        if (treeUri.isNullOrBlank()) {
+            return Environment.getExternalStorageDirectory()
+        }
+        return runCatching {
+            val documentId = DocumentsContract.getTreeDocumentId(Uri.parse(treeUri))
+            val volume = documentId.substringBefore(':', "")
+            val path = documentId.substringAfter(':', "")
+            if (volume == "primary" && path.isNotBlank()) {
+                File(Environment.getExternalStorageDirectory(), path)
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    /** Readable label for the configured destination ("Photos (…)" or folder name). */
+    internal fun destinationLabel(treeUri: String?): String {
+        if (treeUri.isNullOrBlank()) {
+            return getApplication<Application>().getString(R.string.output_location_default)
+        }
+        return _uiState.value.customOutputFolderName?.takeIf { it.isNotBlank() } ?: treeUri
     }
 
     fun toggleRemoveAudio() {
@@ -1422,6 +1722,38 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     fun clearError() {
         _uiState.update { it.copy(error = null) }
     }
+
+    /**
+     * 失败页「重试」：回到配置页，保留已选视频与上次的全部参数（B1）。
+     *
+     * 以前这里直接 `reset()`，把选择、分辨率、预设全清空，用户失败一次要重新
+     * 选视频再配一遍。只清这一次导出的产物/错误字段，不动批量队列，也不把
+     * 单条模式带进批量（批量有自己的恢复入口 A2）。
+     */
+    fun retryWithSameSettings() {
+        deleteCurrentTempOutput()
+        _uiState.update {
+            it.copy(
+                error = null,
+                errorLog = null,
+                isCompressing = false,
+                progress = 0f,
+                compressedUri = null,
+                compressedSize = 0L,
+                currentOutputSize = 0L,
+                saveSuccess = false,
+                saveError = null,
+                saveFallbackReason = null,
+                savedAsName = null,
+                unsavedOutputPath = null,
+                outputOverwroteSource = false,
+                isSaving = false,
+                savedOutputUri = null,
+                savedOutputLocationUri = null,
+                warnings = emptyList()
+            )
+        }
+    }
     
     fun cancelCompression() {
         // Invalidate the in-flight export so a setup coroutine that is still
@@ -1546,7 +1878,12 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 audioBitrate = 128_000,
                 audioVolume = 1.0f,
                 warnings = emptyList(),
-                hasShared = false
+                hasShared = false,
+                saveTargetPreview = null,
+                diskSpaceWarning = null,
+                savedOutputUri = null,
+                savedOutputLocationUri = null,
+                sourceLocationLabel = null
             )
         }
     }
@@ -1628,9 +1965,16 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         saveError = null,
                         isSaving = false,
                         error = null,
-                        errorLog = null
+                        errorLog = null,
+                        saveTargetPreview = null,
+                        diskSpaceWarning = null,
+                        savedOutputUri = null,
+                        savedOutputLocationUri = null,
+                        sourceLocationLabel = null
                     )
                 }
+                // 队列一建好就落盘：进程在点「开始」前被杀也能恢复（A2）。
+                persistBatchQueue()
             }
         }
     }
@@ -1644,9 +1988,49 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             items.removeAt(index)
             state.copy(batchItems = items)
         }
+        // 队列内容变了，断点快照必须跟着变（A2）；否则恢复时会多出已删除的条目。
+        persistBatchQueue()
     }
 
+    /**
+     * Starts the queue after the save-space pre-flight (A3).
+     *
+     * Target size is an estimate, so only a *clear* shortage blocks; the dialog
+     * offers «change folder» / «start anyway». A missing free-space reading never
+     * blocks anything.
+     */
     fun startBatchCompression(context: Context) {
+        if (batchJob?.isActive == true) return
+        if (_uiState.value.isCompressing) cancelCompression()
+        val state = _uiState.value
+        if (state.batchActive || state.batchItems.isEmpty()) return
+        if (state.batchItems.all { it.status == BatchItemStatus.DONE }) return
+        val pendingCount = state.batchItems.count { it.status != BatchItemStatus.DONE }
+        val required = DiskSpaceEstimate.batchRequiredBytes(pendingCount, state.targetSizeMb)
+        val free = freeBytesForDestination(context, state.customOutputTreeUri)
+        if (DiskSpaceEstimate.isInsufficient(free, required)) {
+            _uiState.update {
+                it.copy(
+                    diskSpaceWarning = DiskSpaceWarning(
+                        purpose = DiskSpacePurpose.BATCH_START,
+                        requiredBytes = required,
+                        freeBytes = free,
+                        targetLabel = destinationLabel(state.customOutputTreeUri)
+                    )
+                )
+            }
+            return
+        }
+        startBatchCompressionNow(context)
+    }
+
+    /** Continues a batch start the capacity pre-check flagged (A3). */
+    fun confirmBatchStartDespiteLowSpace(context: Context) {
+        _uiState.update { it.copy(diskSpaceWarning = null) }
+        startBatchCompressionNow(context)
+    }
+
+    private fun startBatchCompressionNow(context: Context) {
         if (batchJob?.isActive == true) return
         if (_uiState.value.isCompressing) cancelCompression()
         val state = _uiState.value
@@ -1684,6 +2068,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         if (tuning.useForegroundService) {
             CompressionForegroundService.start(getApplication(), state.batchItems.size)
         }
+        persistBatchQueue()
         batchJob = viewModelScope.launch { runBatch(context, generation) }
     }
 
@@ -1716,6 +2101,8 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             updateBatchItem(index, generation) {
                 it.copy(status = BatchItemStatus.PREPARING, error = null, resultSize = 0L)
             }
+            // 每条开始时把队列（含上一条的最终状态）落盘；进程死亡后从这里恢复（A2）。
+            persistBatchQueue()
             CompressionForegroundService.update(
                 context = context,
                 title = item.displayName,
@@ -1766,6 +2153,15 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         ?.takeIf { it.exists() }
                         ?.let { withContext(Dispatchers.IO) { preserveUnsavedOutput(it, failedOutputName) } }
                         ?.absolutePath
+                    registerUnsavedOutput(
+                        preserved = recoverablePath?.let(::File),
+                        displayName = failedOutputName,
+                        sourceName = failedState.originalName,
+                        sourceUri = failedState.selectedUri,
+                        sourceOriginalUri = failedState.originalMediaUri,
+                        originalBytes = failedState.originalSize,
+                        lastError = message
+                    )
                     updateBatchItem(index, generation) {
                         it.copy(
                             status = BatchItemStatus.FAILED,
@@ -1820,12 +2216,26 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         preserveUnsavedOutput(File(tempPath), outputName)?.absolutePath ?: tempPath
                     }
                 }
+                if (saveError != null) {
+                    registerUnsavedOutput(
+                        preserved = recoverablePath?.let(::File)?.takeIf { it.isFile },
+                        displayName = outputName,
+                        sourceName = sourceName,
+                        sourceUri = selectedUri,
+                        sourceOriginalUri = originalMediaUri,
+                        originalBytes = sourceOriginalSize,
+                        lastError = describeSaveError(saveResult)
+                    )
+                }
                 updateBatchItem(index, generation) {
                     it.copy(
                         status = if (saveError == null) BatchItemStatus.DONE else BatchItemStatus.FAILED,
                         error = describeSaveError(saveResult),
                         saveFallbackReason = if (saveError == null) saveResult.fallbackReason else null,
                         savedName = if (saveError == null) saveResult.savedName else null,
+                        savedUri = if (saveError == null) saveResult.savedUri?.toString() else null,
+                        savedLocationUri = if (saveError == null) saveResult.locationUri?.toString() else null,
+                        savedLocationLabel = if (saveError == null) saveResult.locationLabel else null,
                         resultSize = resultSize,
                         pendingOutputPath = recoverablePath,
                         outputName = outputName,
@@ -1842,6 +2252,14 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                         replacedBytes = saveResult.replacedBytes
                     )
                 }
+                recordExportHistory(
+                    result = saveResult,
+                    requestedName = outputName,
+                    sizeBytes = resultSize,
+                    originalBytes = sourceOriginalSize,
+                    sourceName = sourceName
+                )
+                persistBatchQueue()
                 // Only drop the temp file when it is safely persisted; failed output
                 // is moved out of cache so init/clearCache cannot delete it.
                 if (saveError == null) deleteCurrentTempOutput()
@@ -1941,9 +2359,12 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 durationMs = 0L,
                 compressedUri = null,
                 compressedSize = 0L,
-                currentOutputSize = 0L
+                currentOutputSize = 0L,
+                sourceLocationLabel = null
             )
         }
+        // 队列被用户明确清空：删除断点快照，下次启动不再提示恢复（A2）。
+        persistBatchQueue()
     }
 
     /**
@@ -1955,7 +2376,16 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
      */
     private fun preserveUnsavedBatchOutputs(items: List<Pair<BatchItem, String>>) {
         items.forEach { (item, path) ->
-            preserveUnsavedOutput(File(path), item.outputName)
+            val preserved = preserveUnsavedOutput(File(path), item.outputName)
+            registerUnsavedOutput(
+                preserved = preserved,
+                displayName = item.outputName ?: preserved?.name,
+                sourceName = item.sourceName ?: item.displayName,
+                sourceUri = item.sourceUriString?.let(Uri::parse) ?: item.uri,
+                sourceOriginalUri = item.sourceOriginalUriString?.let(Uri::parse),
+                originalBytes = item.originalSize,
+                lastError = item.error
+            )
         }
     }
 
@@ -1966,6 +2396,196 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             UnsavedOutputs.directory(getApplication<Application>().filesDir),
             preferredName
         )
+
+    /**
+     * Adds one finished export to the «unsaved» index (A1).
+     *
+     * The file itself is parked in `files/unsaved_batch/`; this only records the
+     * metadata needed to retry the save later. Both the index and the list are
+     * updated off the main thread, and a missing file later gets reconciled away.
+     */
+    private fun registerUnsavedOutput(
+        preserved: File?,
+        displayName: String?,
+        sourceName: String?,
+        sourceUri: Uri?,
+        sourceOriginalUri: Uri?,
+        originalBytes: Long,
+        lastError: String?
+    ) {
+        if (preserved == null || !preserved.isFile) return
+        val record = UnsavedOutputRecord(
+            id = UUID.randomUUID().toString(),
+            filePath = preserved.absolutePath,
+            displayName = displayName?.takeIf { it.isNotBlank() } ?: preserved.name,
+            sourceName = sourceName,
+            sourceUriString = sourceUri?.toString(),
+            sourceOriginalUriString = sourceOriginalUri?.toString(),
+            treeUriString = _uiState.value.customOutputTreeUri,
+            sizeBytes = preserved.length(),
+            originalBytes = originalBytes.coerceAtLeast(0L),
+            createdAt = System.currentTimeMillis(),
+            lastError = lastError
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = getApplication<Application>().filesDir
+            val current = runCatching { UnsavedOutputStore.read(dir) }
+                .getOrDefault(_uiState.value.unsavedOutputs)
+            val updated = UnsavedOutputStore.upsert(current, record)
+            runCatching { UnsavedOutputStore.write(dir, updated) }
+            _uiState.update { it.copy(unsavedOutputs = updated) }
+        }
+    }
+
+    /** Appends one save attempt (success or failure) to the export history (A5). */
+    private fun recordExportHistory(
+        result: MediaSaver.SaveResult,
+        requestedName: String?,
+        sizeBytes: Long,
+        originalBytes: Long,
+        sourceName: String?
+    ) {
+        val entry = ExportHistoryEntry(
+            id = UUID.randomUUID().toString(),
+            savedAt = System.currentTimeMillis(),
+            fileName = result.savedName?.takeIf { it.isNotBlank() } ?: requestedName,
+            locationLabel = result.locationLabel
+                ?: destinationLabel(_uiState.value.customOutputTreeUri),
+            sizeBytes = sizeBytes.coerceAtLeast(0L),
+            originalBytes = originalBytes.coerceAtLeast(0L),
+            status = if (result.isSuccess) ExportHistoryStore.STATUS_SAVED else ExportHistoryStore.STATUS_FAILED,
+            uriString = result.savedUri?.toString(),
+            locationUriString = result.locationUri?.toString(),
+            sourceName = sourceName,
+            error = describeSaveError(result)
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = exportHistoryFile()
+            val current = runCatching { ExportHistoryStore.read(dir) }
+                .getOrDefault(_uiState.value.exportHistory)
+            val updated = ExportHistoryStore.prepend(current, entry)
+            runCatching { ExportHistoryStore.write(dir, updated) }
+            _uiState.update { it.copy(exportHistory = updated) }
+        }
+    }
+
+    // ---------------------------------------------------------- recovery (A1)
+
+    /** Deletes one recovered export and its index record (A1). */
+    fun deleteUnsavedOutput(id: String) {
+        val record = _uiState.value.unsavedOutputs.firstOrNull { it.id == id } ?: return
+        val updated = UnsavedOutputStore.remove(_uiState.value.unsavedOutputs, id)
+        _uiState.update {
+            it.copy(
+                unsavedOutputs = updated,
+                recordsMessage = getApplication<Application>().getString(R.string.records_unsaved_deleted)
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { File(record.filePath).delete() }
+            val dir = getApplication<Application>().filesDir
+            runCatching { UnsavedOutputStore.write(dir, updated) }
+        }
+    }
+
+    /**
+     * Retries saving a recovered export with its original name/source (A1).
+     *
+     * Uses the metadata captured at failure time, so a retry cannot save under
+     * another video's name; on success the recovered copy is removed and the save
+     * is counted/historised exactly like a normal save (L3/A5).
+     */
+    fun retryUnsavedOutput(context: Context, id: String) {
+        val record = _uiState.value.unsavedOutputs.firstOrNull { it.id == id } ?: return
+        val file = File(record.filePath)
+        if (!file.isFile) {
+            _uiState.update {
+                it.copy(
+                    unsavedOutputs = UnsavedOutputStore.remove(it.unsavedOutputs, id),
+                    recordsMessage = getApplication<Application>().getString(R.string.records_unsaved_missing)
+                )
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val dir = getApplication<Application>().filesDir
+                    UnsavedOutputStore.write(dir, _uiState.value.unsavedOutputs)
+                }
+            }
+            return
+        }
+        val treeUri = record.treeUriString ?: _uiState.value.customOutputTreeUri
+        viewModelScope.launch(Dispatchers.IO) {
+            val sourceUri = record.sourceOriginalUriString?.let(Uri::parse)
+                ?: record.sourceUriString?.let(Uri::parse)
+            val result = persistOutput(
+                context,
+                file,
+                record.displayName,
+                record.sourceName,
+                sourceUri,
+                treeUri = treeUri
+            )
+            if (result.isSuccess) {
+                runCatching { file.delete() }
+                recordSavedBytes(record.originalBytes, record.sizeBytes, result.replacedBytes)
+            }
+            recordExportHistory(
+                result = result,
+                requestedName = record.displayName,
+                sizeBytes = if (result.isSuccess) record.sizeBytes else file.length(),
+                originalBytes = record.originalBytes,
+                sourceName = record.sourceName
+            )
+            val dir = getApplication<Application>().filesDir
+            val current = _uiState.value.unsavedOutputs
+            val updated = if (result.isSuccess) {
+                UnsavedOutputStore.remove(current, id)
+            } else {
+                UnsavedOutputStore.upsert(
+                    current,
+                    record.copy(lastError = describeSaveError(result), sizeBytes = file.length())
+                )
+            }
+            runCatching { UnsavedOutputStore.write(dir, updated) }
+            _uiState.update {
+                it.copy(
+                    unsavedOutputs = updated,
+                    recordsMessage = if (result.isSuccess) {
+                        getApplication<Application>().getString(
+                            R.string.records_unsaved_retry_success,
+                            result.locationLabel ?: destinationLabel(treeUri)
+                        )
+                    } else {
+                        getApplication<Application>().getString(
+                            R.string.records_unsaved_retry_failed,
+                            describeSaveError(result) ?: getApplication<Application>()
+                                .getString(R.string.error_unknown)
+                        )
+                    }
+                )
+            }
+        }
+    }
+
+    fun clearRecordsMessage() {
+        _uiState.update { it.copy(recordsMessage = null) }
+    }
+
+    /** Removes one row from the export history (the file itself is untouched). */
+    fun removeExportHistoryEntry(id: String) {
+        val updated = ExportHistoryStore.remove(_uiState.value.exportHistory, id)
+        _uiState.update { it.copy(exportHistory = updated) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { ExportHistoryStore.write(exportHistoryFile(), updated) }
+        }
+    }
+
+    fun clearExportHistory() {
+        _uiState.update { it.copy(exportHistory = emptyList()) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { ExportHistoryStore.write(exportHistoryFile(), emptyList()) }
+        }
+    }
 
     private fun finishBatch(cancelled: Boolean) {
         val state = _uiState.value
@@ -2008,9 +2628,12 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                 compressedUri = null,
                 compressedSize = 0L,
                 currentOutputSize = 0L,
-                error = null
+                error = null,
+                // 批量结束不再保留「中断恢复」快照：队列已经跑完/被取消（A2）。
+                sourceLocationLabel = null
             )
         }
+        persistBatchQueue()
     }
 
     private fun updateBatchItem(
@@ -2379,7 +3002,14 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                          Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                          _uiState.value.autoSaveToPhotos
                      ) {
-                         saveCompressedOutput(getApplication())
+                         // 自动保存是后台行为，不能停在 A4 确认框或 A3 容量警告上；
+                         // 直接走保存路径（与 performSingleSave 相同的落点选择）。
+                         val autoSaveTree = _uiState.value.customOutputTreeUri
+                         if (!autoSaveTree.isNullOrBlank()) {
+                             saveToCustomTree(getApplication(), Uri.parse(autoSaveTree))
+                         } else {
+                             saveToGallery(getApplication())
+                         }
                      }
                 }
 
@@ -2954,17 +3584,42 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     replacedBytes = saveResult.replacedBytes
                 )
             }
+            val preserved = if (saveResult.isSuccess) null else {
+                preserveUnsavedOutput(file, name)
+            }
+            if (!saveResult.isSuccess) {
+                registerUnsavedOutput(
+                    preserved = preserved,
+                    displayName = name,
+                    sourceName = item.sourceName,
+                    sourceUri = item.sourceUriString?.let(Uri::parse),
+                    sourceOriginalUri = item.sourceOriginalUriString?.let(Uri::parse),
+                    originalBytes = item.originalSize,
+                    lastError = describeSaveError(saveResult)
+                )
+            }
+            recordExportHistory(
+                result = saveResult,
+                requestedName = name,
+                sizeBytes = item.resultSize,
+                originalBytes = item.originalSize,
+                sourceName = item.sourceName
+            )
             updateBatchItem(index, generation) {
                 it.copy(
                     status = if (saveResult.isSuccess) BatchItemStatus.DONE else BatchItemStatus.FAILED,
                     error = describeSaveError(saveResult),
                     saveFallbackReason = if (saveResult.isSuccess) saveResult.fallbackReason else null,
                     savedName = if (saveResult.isSuccess) saveResult.savedName else null,
+                    savedUri = if (saveResult.isSuccess) saveResult.savedUri?.toString() else null,
+                    savedLocationUri = if (saveResult.isSuccess) saveResult.locationUri?.toString() else null,
+                    savedLocationLabel = if (saveResult.isSuccess) saveResult.locationLabel else null,
                     pendingOutputPath = if (saveResult.isSuccess) null else {
-                        preserveUnsavedOutput(file, name)?.absolutePath ?: path
+                        preserved?.absolutePath ?: path
                     }
                 )
             }
+            persistBatchQueue()
             if (generation == batchGeneration && saveResult.isSuccess) refreshBatchSummaryAfterRetry()
         }
     }
@@ -3032,6 +3687,26 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     replacedBytes = result.replacedBytes
                 )
             }
+            // 单条保存失败同样要进「未保存成品」索引与历史，否则 A1 的恢复列表
+            // 只能看到批量失败，单条数小时的编码仍要靠用户记住。
+            if (!result.isSuccess) {
+                registerUnsavedOutput(
+                    preserved = preservedPath?.let(::File)?.takeIf { it.isFile },
+                    displayName = requestedName,
+                    sourceName = currentState.originalName,
+                    sourceUri = currentState.selectedUri,
+                    sourceOriginalUri = currentState.originalMediaUri,
+                    originalBytes = currentState.originalSize,
+                    lastError = describeSaveError(result)
+                )
+            }
+            recordExportHistory(
+                result = result,
+                requestedName = requestedName,
+                sizeBytes = file?.length() ?: 0L,
+                originalBytes = currentState.originalSize,
+                sourceName = currentState.originalName
+            )
             // A failed save must not look like a failed compression: the finished
             // file is still available and the user can retry or share it.
             _uiState.update {
@@ -3039,6 +3714,9 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     isSaving = false,
                     saveSuccess = result.isSuccess,
                     outputOverwroteSource = result.overwroteSource,
+                    savedOutputUri = if (result.isSuccess) result.savedUri?.toString() else null,
+                    savedOutputLocationUri =
+                        if (result.isSuccess) result.locationUri?.toString() else null,
                     // Only report the fallback when the save actually succeeded;
                     // otherwise saveError already carries both failure reasons.
                     saveFallbackReason = if (result.isSuccess) result.fallbackReason else null,

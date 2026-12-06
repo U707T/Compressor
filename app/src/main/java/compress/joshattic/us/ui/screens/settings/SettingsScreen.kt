@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -77,7 +78,8 @@ fun SettingsScreen(
     onNavigateToPresets: () -> Unit,
     onNavigateToVideo: () -> Unit,
     onNavigateToAudio: () -> Unit,
-    onNavigateToPerformance: () -> Unit
+    onNavigateToPerformance: () -> Unit,
+    onNavigateToRecords: () -> Unit
 ) {
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -88,6 +90,7 @@ fun SettingsScreen(
     val videoTitle = stringResource(R.string.tab_video)
     val audioTitle = stringResource(R.string.tab_audio)
     val performanceTitle = stringResource(R.string.performance_title)
+    val recordsTitle = stringResource(R.string.records_entry_title)
 
     val allSearchableSettings = rememberSearchableSettings(
         state = state,
@@ -96,7 +99,8 @@ fun SettingsScreen(
         onNavigateToVideo = onNavigateToVideo,
         onNavigateToAudio = onNavigateToAudio,
         onNavigateToAbout = onNavigateToAbout,
-        onNavigateToPerformance = onNavigateToPerformance
+        onNavigateToPerformance = onNavigateToPerformance,
+        onNavigateToRecords = onNavigateToRecords
     )
 
     val searchResults = remember(searchQuery, allSearchableSettings) {
@@ -386,6 +390,14 @@ fun SettingsScreen(
                         categoryId = "performance",
                         icon = Icons.Default.Speed,
                         onClick = onNavigateToPerformance
+                    ),
+                    SearchableSetting(
+                        title = recordsTitle,
+                        description = stringResource(R.string.records_entry_desc),
+                        categoryName = recordsTitle,
+                        categoryId = "records",
+                        icon = Icons.Outlined.FolderOpen,
+                        onClick = onNavigateToRecords
                     )
                 )
 

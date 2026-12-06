@@ -27,11 +27,16 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -39,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -59,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import compress.joshattic.us.R
 import compress.joshattic.us.model.BatchLimits
+import compress.joshattic.us.ui.components.MediaOpenActions
 import compress.joshattic.us.ui.screens.BatchScreen
 import compress.joshattic.us.ui.screens.FileBrowserScreen
 import compress.joshattic.us.ui.screens.CompressionFailedScreen
@@ -70,14 +77,17 @@ import compress.joshattic.us.ui.screens.settings.AboutScreen
 import compress.joshattic.us.ui.screens.settings.DisplaySettingsScreen
 import compress.joshattic.us.ui.screens.settings.LicensesScreen
 import compress.joshattic.us.ui.screens.settings.PerformanceScreen
+import compress.joshattic.us.ui.screens.settings.RecordsScreen
 import compress.joshattic.us.ui.screens.settings.SettingsScreen
+import compress.joshattic.us.utils.DiskSpacePurpose
 import compress.joshattic.us.utils.ExpressiveSpatialSpring
+import compress.joshattic.us.utils.formatFileSize
 import compress.joshattic.us.viewmodel.CompressorViewModel
 import java.io.File
 import kotlinx.coroutines.CancellationException
 
 enum class SettingsDestination {
-    MAIN, ABOUT, DISPLAY, PRESETS, VIDEO, AUDIO, PERFORMANCE, LICENSES
+    MAIN, ABOUT, DISPLAY, PRESETS, VIDEO, AUDIO, PERFORMANCE, LICENSES, RECORDS
 }
 
 /** Which picker flow the built-in file browser was opened for. */
@@ -315,6 +325,28 @@ fun CompressorApp(viewModel: CompressorViewModel) {
         }
     }
 
+    /** 播放成品：优先真实落盘 URI，未保存时退回到结果页里的临时成品（A5）。 */
+    fun playSavedVideo(uriString: String?) {
+        if (!MediaOpenActions.playVideo(context, uriString)) {
+            Toast.makeText(
+                context,
+                context.getString(R.string.records_play_failed),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    /** 打开成品所在目录；部分 ROM 没有能处理目录 Intent 的应用，降级 Toast（A5）。 */
+    fun openSavedLocation(uriString: String?) {
+        if (!MediaOpenActions.openLocation(context, uriString)) {
+            Toast.makeText(
+                context,
+                context.getString(R.string.records_open_failed),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -403,6 +435,8 @@ fun CompressorApp(viewModel: CompressorViewModel) {
                         },
                         onRetryFailed = { viewModel.retryBatchSave(context, it) },
                         onShareFailed = { path -> shareVideo(Uri.fromFile(File(path))) },
+                        onPlaySaved = { playSavedVideo(it) },
+                        onOpenSavedFolder = { openSavedLocation(it) },
                         onDismissError = { viewModel.clearError() }
                     )
                 }
@@ -430,7 +464,8 @@ fun CompressorApp(viewModel: CompressorViewModel) {
                                 onNavigateToPresets = { currentSettingsDestination = SettingsDestination.PRESETS },
                                 onNavigateToVideo = { currentSettingsDestination = SettingsDestination.VIDEO },
                                 onNavigateToAudio = { currentSettingsDestination = SettingsDestination.AUDIO },
-                                onNavigateToPerformance = { currentSettingsDestination = SettingsDestination.PERFORMANCE }
+                                onNavigateToPerformance = { currentSettingsDestination = SettingsDestination.PERFORMANCE },
+                                onNavigateToRecords = { currentSettingsDestination = SettingsDestination.RECORDS }
                             )
                             SettingsDestination.ABOUT -> AboutScreen(
                                 state = state,
@@ -495,6 +530,18 @@ fun CompressorApp(viewModel: CompressorViewModel) {
                                 onBack = { currentSettingsDestination = SettingsDestination.MAIN },
                                 onUpdateAudioConfig = { viewModel.updateDefaultAudioConfig(it) },
                                 onResetAudioConfig = { viewModel.resetDefaultAudioConfig() }
+                            )
+                            SettingsDestination.RECORDS -> RecordsScreen(
+                                state = state,
+                                onBack = { currentSettingsDestination = SettingsDestination.MAIN },
+                                onRetryUnsaved = { viewModel.retryUnsavedOutput(context, it) },
+                                onDeleteUnsaved = { viewModel.deleteUnsavedOutput(it) },
+                                onShareFile = { path -> shareVideo(Uri.fromFile(File(path))) },
+                                onPlayUri = { playSavedVideo(it) },
+                                onOpenLocation = { openSavedLocation(it) },
+                                onRemoveHistory = { viewModel.removeExportHistoryEntry(it) },
+                                onClearHistory = { viewModel.clearExportHistory() },
+                                onClearMessage = { viewModel.clearRecordsMessage() }
                             )
                             null -> {}
                         }
@@ -611,13 +658,14 @@ fun CompressorApp(viewModel: CompressorViewModel) {
                                         if (state.error != null) {
                                             CompressionFailedScreen(
                                                 state = state,
-                                                onBack = { viewModel.reset() },
+                                                // B1：重试回到配置页并保留已选视频/参数，不再 reset()。
+                                                onBack = { viewModel.retryWithSameSettings() },
                                                 onSaveAnyway = { /* No-op for actual errors */ }
                                             )
                                         } else if (state.compressedSize > state.originalSize && !forceShowResult) {
                                             CompressionFailedScreen(
                                                 state = state,
-                                                onBack = { viewModel.reset() },
+                                                onBack = { viewModel.retryWithSameSettings() },
                                                 onSaveAnyway = { forceShowResult = true }
                                             )
                                         } else {
@@ -632,13 +680,20 @@ fun CompressorApp(viewModel: CompressorViewModel) {
                                                     if (hasCustomLocation ||
                                                         android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
                                                     ) {
-                                                        viewModel.saveCompressedOutput(context)
+                                                        // A3/A4：先做目标名预检与容量预检，再真正写盘。
+                                                        viewModel.prepareSingleSave(context)
                                                     } else {
                                                         val fileName = state.compressedUri?.lastPathSegment
                                                             ?: "CompressedVideo.mp4"
                                                         createDocumentLauncher.launch(fileName)
                                                     }
                                                 },
+                                                onPlay = {
+                                                    playSavedVideo(
+                                                        state.savedOutputUri ?: state.compressedUri?.toString()
+                                                    )
+                                                },
+                                                onOpenLocation = { openSavedLocation(state.savedOutputLocationUri) },
                                                 onDeleteOriginal = {
                                                     viewModel.deleteOriginalVideo(context) { intentSender ->
                                                         deleteIntentSenderLauncher.launch(
@@ -671,6 +726,145 @@ fun CompressorApp(viewModel: CompressorViewModel) {
                 }
             },
             onDismiss = { viewModel.dismissWhatsNewDialog() }
+        )
+    }
+
+    // A2：进程被杀后重启，上一次批量队列还在磁盘上。先问用户，恢复/丢弃都显式。
+    if (state.hasInterruptedBatch) {
+        AlertDialog(
+            onDismissRequest = { /* 必须明确选择：恢复或丢弃 */ },
+            title = {
+                Text(
+                    stringResource(R.string.batch_interrupted_title),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = { Text(stringResource(R.string.batch_interrupted_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.resumeInterruptedBatch()
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.batch_interrupted_restored),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }) {
+                    Text(stringResource(R.string.batch_interrupted_restore), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.discardInterruptedBatch() }) {
+                    Text(stringResource(R.string.batch_interrupted_discard), fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    // A3：保存/开始批量前容量预检。仅在「明确不够」时出现，读不到剩余空间不拦截。
+    state.diskSpaceWarning?.let { warning ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissDiskSpaceWarning() },
+            title = {
+                Text(stringResource(R.string.disk_space_title), fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column {
+                    Text(
+                        stringResource(
+                            R.string.disk_space_message,
+                            formatFileSize(warning.requiredBytes),
+                            formatFileSize(warning.freeBytes),
+                            warning.targetLabel
+                                ?: stringResource(R.string.output_location_default)
+                        )
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.disk_space_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (warning.purpose == DiskSpacePurpose.SINGLE_SAVE) {
+                        viewModel.confirmSingleSaveDespiteLowSpace(context)
+                    } else {
+                        viewModel.confirmBatchStartDespiteLowSpace(context)
+                    }
+                }) {
+                    Text(
+                        stringResource(
+                            if (warning.purpose == DiskSpacePurpose.SINGLE_SAVE) {
+                                R.string.disk_space_continue_save
+                            } else {
+                                R.string.disk_space_continue_batch
+                            }
+                        ),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        viewModel.dismissDiskSpaceWarning()
+                        openDocumentTreeLauncher.launch(
+                            state.customOutputTreeUri?.let { Uri.parse(it) }
+                        )
+                    }) {
+                        Text(stringResource(R.string.disk_space_change_folder))
+                    }
+                    TextButton(onClick = { viewModel.dismissDiskSpaceWarning() }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                }
+            }
+        )
+    }
+
+    // A4：保存前把「将覆盖旧成品 / 将另存为唯一名 / 源视频不会被覆盖」显式说清。
+    state.saveTargetPreview?.let { preview ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissSaveTargetPreview() },
+            title = {
+                Text(stringResource(R.string.save_target_title), fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column {
+                    Text(
+                        when {
+                            preview.protectsSource -> stringResource(
+                                R.string.save_target_protect_source,
+                                preview.fileName
+                            )
+                            preview.existingOutput -> stringResource(
+                                R.string.save_target_overwrite,
+                                preview.fileName,
+                                preview.destinationLabel
+                            )
+                            else -> stringResource(R.string.save_target_unique, preview.fileName)
+                        }
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.save_target_location, preview.destinationLabel),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.confirmSingleSave(context) }) {
+                    Text(stringResource(R.string.save_target_confirm), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissSaveTargetPreview() }) {
+                    Text(stringResource(R.string.cancel), fontWeight = FontWeight.Bold)
+                }
+            }
         )
     }
 }

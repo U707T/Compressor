@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,6 +74,8 @@ fun BatchScreen(
     onAddMore: (() -> Unit)? = null,
     onRetryFailed: (Int) -> Unit = {},
     onShareFailed: (String) -> Unit = {},
+    onPlaySaved: (String) -> Unit = {},
+    onOpenSavedFolder: (String) -> Unit = {},
     onDismissError: () -> Unit = {}
 ) {
     val haptics = LocalHapticFeedback.current
@@ -116,7 +120,9 @@ fun BatchScreen(
                     state = state,
                     onDone = onDismiss,
                     onRetryFailed = onRetryFailed,
-                    onShareFailed = onShareFailed
+                    onShareFailed = onShareFailed,
+                    onPlaySaved = onPlaySaved,
+                    onOpenSavedFolder = onOpenSavedFolder
                 )
             } else {
                 BatchQueueContent(
@@ -159,6 +165,14 @@ private fun BatchQueueContent(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = stringResource(R.string.batch_max_items),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    // B2：批量页显式说明「所有条目套用当前设置」，与性能页同一句
+                    // performance_batch_tip，用户在点开始前就能看到。
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.performance_batch_tip),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -374,6 +388,16 @@ private fun BatchRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                // A4：批量不阻塞确认，但把「将保存为 xxx.mp4」提前显示在条目上。
+                if (item.outputName != null && item.status != BatchItemStatus.DONE) {
+                    Text(
+                        text = stringResource(R.string.batch_will_save_as, item.outputName),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (isCurrent) {
                     Spacer(Modifier.height(6.dp))
                     LinearProgressIndicator(
@@ -427,7 +451,9 @@ private fun BatchSummaryContent(
     state: CompressorUiState,
     onDone: () -> Unit,
     onRetryFailed: (Int) -> Unit,
-    onShareFailed: (String) -> Unit
+    onShareFailed: (String) -> Unit,
+    onPlaySaved: (String) -> Unit,
+    onOpenSavedFolder: (String) -> Unit
 ) {
     val summary = state.batchSummary ?: return
     val haptics = LocalHapticFeedback.current
@@ -445,6 +471,8 @@ private fun BatchSummaryContent(
             item.outputName != null &&
             item.savedName != item.outputName
     }
+    // B5：逐条展示真实落点名/落点目录，并提供播放/打开目录（A5）。
+    val savedItems = state.batchItems.filter { it.status == BatchItemStatus.DONE }
 
     Column(
         modifier = Modifier
@@ -536,6 +564,101 @@ private fun BatchSummaryContent(
             }
         }
 
+        if (savedItems.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = stringResource(R.string.batch_saved_files_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (renamedSaves.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(R.string.batch_unique_names_title),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    savedItems.forEach { item ->
+                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            Text(
+                                text = "${item.displayName} → ${
+                                    item.savedName ?: item.outputName ?: item.displayName
+                                }",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    append(
+                                        item.savedLocationLabel
+                                            ?: stringResource(R.string.batch_saved_to_gallery)
+                                    )
+                                    item.saveFallbackReason?.let { reason ->
+                                        append(" · ")
+                                        append(reason)
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (item.saveFallbackReason != null) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row {
+                                item.savedUri?.let { savedUri ->
+                                    TextButton(onClick = {
+                                        haptics.performHapticFeedback(
+                                            androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
+                                        )
+                                        onPlaySaved(savedUri)
+                                    }) {
+                                        Icon(
+                                            Icons.Outlined.PlayArrow,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(stringResource(R.string.records_play))
+                                    }
+                                }
+                                item.savedLocationUri?.let { locationUri ->
+                                    TextButton(onClick = {
+                                        haptics.performHapticFeedback(
+                                            androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
+                                        )
+                                        onOpenSavedFolder(locationUri)
+                                    }) {
+                                        Icon(
+                                            Icons.Outlined.FolderOpen,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(stringResource(R.string.records_open_folder))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (failedItems.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             Surface(
@@ -581,58 +704,6 @@ private fun BatchSummaryContent(
                                 }
                             }
                         }
-                    }
-                }
-            }
-        }
-
-        if (galleryFallbacks.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.errorContainer
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = stringResource(R.string.batch_fallback_title),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    galleryFallbacks.forEach { item ->
-                        Text(
-                            text = "${item.displayName}: ${item.saveFallbackReason}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                    }
-                }
-            }
-        }
-
-        if (renamedSaves.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = stringResource(R.string.batch_unique_names_title),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    renamedSaves.forEach { item ->
-                        Text(
-                            text = "${item.sourceName ?: item.displayName} → ${item.savedName}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }
