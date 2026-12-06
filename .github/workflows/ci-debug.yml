@@ -1,0 +1,60 @@
+name: ci-debug
+
+# Temporary diagnostic workflow, only pushed to the `ci-debug` branch.
+# Runs the full unit-test suite on JDK 21 (same as release) and publishes the
+# log to the `ci-log-ci-debug` branch so it can be read without API access.
+on:
+  push:
+    branches: [ "ci-debug" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-debug-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Run full unit test suite
+        shell: bash
+        run: |
+          set +e
+          ./gradlew testDebugUnitTest --stacktrace --console=plain > build.log 2>&1
+          echo "gradle exit code: $?"
+          exit 0
+
+      - name: Publish build log
+        if: always()
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p publish
+          tail -n 3000 build.log > publish/build.log || true
+          grep -n -E "FAILED$|AssertionError|expected:|but was:|at compress\.|Tests? .*failed|BUILD (SUCCESSFUL|FAILED)" build.log > publish/failures.txt || true
+          cp -r app/build/test-results/testDebugUnitTest/*.xml publish/ 2>/dev/null || true
+          cd publish
+          git init -q
+          git checkout -q -b ci-log-ci-debug
+          git config user.email "ci@local"
+          git config user.name "ci-debug"
+          git add build.log failures.txt *.xml 2>/dev/null || git add build.log failures.txt
+          git commit -qm "ci log ci-debug $(date -u +%FT%TZ)"
+          git push -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-log-ci-debug:ci-log-ci-debug
