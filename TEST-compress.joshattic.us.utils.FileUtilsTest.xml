@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="compress.joshattic.us.utils.FileUtilsTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-06T13:47:33.694Z" hostname="runnervm5g69j" time="0.076">
+  <properties/>
+  <testcase name="testGetVideoPermission" classname="compress.joshattic.us.utils.FileUtilsTest" time="0.015"/>
+  <testcase name="testFormatFileSize_gb" classname="compress.joshattic.us.utils.FileUtilsTest" time="0.014"/>
+  <testcase name="testFormatFileSize_mb" classname="compress.joshattic.us.utils.FileUtilsTest" time="0.011"/>
+  <testcase name="testQueryFileName_fileUri" classname="compress.joshattic.us.utils.FileUtilsTest" time="0.011"/>
+  <testcase name="testDeleteMediaUri_fileUri" classname="compress.joshattic.us.utils.FileUtilsTest" time="0.011"/>
+  <testcase name="testFormatFileSize_zero" classname="compress.joshattic.us.utils.FileUtilsTest" time="0.009"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

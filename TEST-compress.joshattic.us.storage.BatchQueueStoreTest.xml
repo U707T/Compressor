@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="compress.joshattic.us.storage.BatchQueueStoreTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-06T13:47:32.098Z" hostname="runnervm5g69j" time="0.018">
+  <properties/>
+  <testcase name="currentIndexIsClampedToItemRange" classname="compress.joshattic.us.storage.BatchQueueStoreTest" time="0.013"/>
+  <testcase name="fileRoundTripAndClear" classname="compress.joshattic.us.storage.BatchQueueStoreTest" time="0.002"/>
+  <testcase name="encodeDecodeRoundTripsEverything" classname="compress.joshattic.us.storage.BatchQueueStoreTest" time="0.001"/>
+  <testcase name="decodeReturnsNullForEmptyOrInvalidSnapshots" classname="compress.joshattic.us.storage.BatchQueueStoreTest" time="0.0"/>
+  <testcase name="decodeSkipsBrokenItemLines" classname="compress.joshattic.us.storage.BatchQueueStoreTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

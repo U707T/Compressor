@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="compress.joshattic.us.storage.MediaSaverTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-06T13:47:32.131Z" hostname="runnervm5g69j" time="1.514">
+  <properties/>
+  <testcase name="isSameDocument_mapsCreateDocumentTargetToItsRealFile" classname="compress.joshattic.us.storage.MediaSaverTest" time="0.036"/>
+  <testcase name="gallerySameNameDecision_onlyReplacesWhenTargetCannotBeTheSource" classname="compress.joshattic.us.storage.MediaSaverTest" time="0.016"/>
+  <testcase name="copyToGallery_nullOutputStream_cleansPendingEntryAndKeepsSource" classname="compress.joshattic.us.storage.MediaSaverTest" time="1.404"/>
+  <testcase name="isSameDocument_detectsFileSourceChosenAsCreateDocumentTarget" classname="compress.joshattic.us.storage.MediaSaverTest" time="0.038"/>
+  <testcase name="relativePathMatching_requiresTheWholeDirectoryNotJustTheFolderName" classname="compress.joshattic.us.storage.MediaSaverTest" time="0.017"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

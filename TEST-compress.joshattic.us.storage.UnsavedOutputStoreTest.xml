@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="compress.joshattic.us.storage.UnsavedOutputStoreTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-12-06T13:47:33.648Z" hostname="runnervm5g69j" time="0.01">
+  <properties/>
+  <testcase name="findAndRemoveWorkByRecordId" classname="compress.joshattic.us.storage.UnsavedOutputStoreTest" time="0.002"/>
+  <testcase name="upsertReplacesSameFileAndCapsTheList" classname="compress.joshattic.us.storage.UnsavedOutputStoreTest" time="0.001"/>
+  <testcase name="encodeOfEmptyListIsStillReadableHeader" classname="compress.joshattic.us.storage.UnsavedOutputStoreTest" time="0.001"/>
+  <testcase name="encodeDecodeRoundTripsSpecialCharacters" classname="compress.joshattic.us.storage.UnsavedOutputStoreTest" time="0.001"/>
+  <testcase name="upsertReplacesSameIdEvenWhenPathChanged" classname="compress.joshattic.us.storage.UnsavedOutputStoreTest" time="0.0"/>
+  <testcase name="decodeSkipsMalformedAndUnknownRecords" classname="compress.joshattic.us.storage.UnsavedOutputStoreTest" time="0.001"/>
+  <testcase name="fileRoundTripUsesFilesDir" classname="compress.joshattic.us.storage.UnsavedOutputStoreTest" time="0.001"/>
+  <testcase name="reconcileDropsRecordsWhoseFilesAreGone" classname="compress.joshattic.us.storage.UnsavedOutputStoreTest" time="0.001"/>
+  <testcase name="decodeRejectsUnknownHeaderOrGarbage" classname="compress.joshattic.us.storage.UnsavedOutputStoreTest" time="0.0"/>
+  <testcase name="fileNameIsDerivedFromPath" classname="compress.joshattic.us.storage.UnsavedOutputStoreTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

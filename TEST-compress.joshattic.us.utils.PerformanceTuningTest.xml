@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="compress.joshattic.us.utils.PerformanceTuningTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-06T13:47:33.776Z" hostname="runnervm5g69j" time="0.003">
+  <properties/>
+  <testcase name="qualcommFlagshipGetsRealtimePriorityAndCbr" classname="compress.joshattic.us.utils.PerformanceTuningTest" time="0.001"/>
+  <testcase name="mediaTekNeverRequestsRealtimePriorityOrCbr" classname="compress.joshattic.us.utils.PerformanceTuningTest" time="0.0"/>
+  <testcase name="autoModeIsAggressiveOnFlagshipHardware" classname="compress.joshattic.us.utils.PerformanceTuningTest" time="0.0"/>
+  <testcase name="autoModeStaysBalancedOnEntryLevelHardware" classname="compress.joshattic.us.utils.PerformanceTuningTest" time="0.0"/>
+  <testcase name="operatingRateIsClampedToSaneRange" classname="compress.joshattic.us.utils.PerformanceTuningTest" time="0.0"/>
+  <testcase name="balancedModeDisablesEveryOptionalHint" classname="compress.joshattic.us.utils.PerformanceTuningTest" time="0.0"/>
+  <testcase name="hdrIsToneMappedWhenTargetCodecCannotCarryHdr" classname="compress.joshattic.us.utils.PerformanceTuningTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

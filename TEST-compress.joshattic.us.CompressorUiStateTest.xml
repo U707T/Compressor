@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="compress.joshattic.us.CompressorUiStateTest" tests="21" skipped="0" failures="0" errors="0" timestamp="2026-12-06T13:47:27.566Z" hostname="runnervm5g69j" time="0.012">
+  <properties/>
+  <testcase name="testAutoAdjust_withExtraSizeCushion_triggersDownscaleEarlier" classname="compress.joshattic.us.CompressorUiStateTest" time="0.004"/>
+  <testcase name="testAutoAdjust_respectsUserLockedSettings" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="testTargetSizeWarning_withExtraSizeCushion_accountsForCushion" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="testMinBitrate_portraitMatchesLandscape" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="testAutoAdjust_onlyReducesFramerateWhenResolutionIsMin" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="heightForShortSide_neverUpscalesPortraitOrLandscape" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="testAutoAdjust_restoresResolutionAndFpsWhenTargetSizeIncreases" classname="compress.joshattic.us.CompressorUiStateTest" time="0.001"/>
+  <testcase name="testAutoAdjust_respectsLockedAudioBitrate" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="testAutoAdjust_portraitVideoUsesShortSideForResolution" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="testTargetBitrate_includesHeadroomSafetyMargin" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="testIsSavingDefaultState" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="autoAdjust_neverRaisesAudioRateAboveSource" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="testAutoAdjust_4KTo1080p_preservesFramerate" classname="compress.joshattic.us.CompressorUiStateTest" time="0.001"/>
+  <testcase name="testAutoAdjust_reducesAudioBitrateTo96kWhenBigGap" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="testStatePreservation_autoSaveToPhotos" classname="compress.joshattic.us.CompressorUiStateTest" time="0.001"/>
+  <testcase name="testSuggestedForTarget_releasesLocksWithoutChangingCurrentState" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="testTargetBitrate_removeAudio" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="testTargetBitrate_h264VsH265" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="testTargetBitrate_withExtraSizeCushion_reducesBitrateFurther" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="testMinimumSizeMb_increasesWithDuration" classname="compress.joshattic.us.CompressorUiStateTest" time="0.0"/>
+  <testcase name="testAutoAdjust_prioritizesPreservingResolutionOverFramerate" classname="compress.joshattic.us.CompressorUiStateTest" time="0.003"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

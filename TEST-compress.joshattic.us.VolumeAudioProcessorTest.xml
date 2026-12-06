@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="compress.joshattic.us.VolumeAudioProcessorTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-06T13:47:27.582Z" hostname="runnervm5g69j" time="0.009">
+  <properties/>
+  <testcase name="testVolumeClippingPcm16" classname="compress.joshattic.us.VolumeAudioProcessorTest" time="0.008"/>
+  <testcase name="testVolumeScalingPcmFloat" classname="compress.joshattic.us.VolumeAudioProcessorTest" time="0.0"/>
+  <testcase name="testVolumeScalingPcm16" classname="compress.joshattic.us.VolumeAudioProcessorTest" time="0.0"/>
+  <testcase name="testBypassWhenVolumeIsOne" classname="compress.joshattic.us.VolumeAudioProcessorTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

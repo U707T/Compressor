@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="compress.joshattic.us.codec.Media3AudioProbeTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-06T13:47:27.732Z" hostname="runnervm5g69j" time="4.363">
+  <properties/>
+  <testcase name="nonMp4PayloadDoesNotReportAudio" classname="compress.joshattic.us.codec.Media3AudioProbeTest" time="1.494"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

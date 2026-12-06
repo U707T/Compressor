@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="compress.joshattic.us.storage.UnsavedOutputsTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-06T13:47:33.661Z" hostname="runnervm5g69j" time="0.025">
+  <properties/>
+  <testcase name="preserveReturnsFileThatIsAlreadyInTheRecoveryFolder" classname="compress.joshattic.us.storage.UnsavedOutputsTest" time="0.002"/>
+  <testcase name="preserveMovesFinishedExportIntoRecoveryFolder" classname="compress.joshattic.us.storage.UnsavedOutputsTest" time="0.001"/>
+  <testcase name="preserveReturnsNullForMissingSource" classname="compress.joshattic.us.storage.UnsavedOutputsTest" time="0.0"/>
+  <testcase name="pruneEnforcesSizeCapOldestFirst" classname="compress.joshattic.us.storage.UnsavedOutputsTest" time="0.003"/>
+  <testcase name="preserveUsesUniqueNameInsteadOfOverwritingExistingRecoveryFile" classname="compress.joshattic.us.storage.UnsavedOutputsTest" time="0.015"/>
+  <testcase name="pruneRemovesExportsOlderThanTheRetentionWindow" classname="compress.joshattic.us.storage.UnsavedOutputsTest" time="0.001"/>
+  <testcase name="pruneIgnoresMissingDirectory" classname="compress.joshattic.us.storage.UnsavedOutputsTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

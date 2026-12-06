@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="compress.joshattic.us.viewmodel.CompressorViewModelTest" tests="32" skipped="0" failures="0" errors="0" timestamp="2026-12-06T13:47:33.792Z" hostname="runnervm5g69j" time="0.665">
+  <properties/>
+  <testcase name="saveErrorMentionsCustomFolderWhenTheFallbackAlsoFailed" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.059"/>
+  <testcase name="testResetKeepsExtraSizeCushion" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.065"/>
+  <testcase name="applyPreset_keepsDefaultMuteAndClampsSourceAudioRate" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.022"/>
+  <testcase name="testApplyPreset_Low" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.018"/>
+  <testcase name="testSetTargetSize" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.016"/>
+  <testcase name="testDeleteOriginalVideoState" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.014"/>
+  <testcase name="testSetDefaultPresetPersists" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.014"/>
+  <testcase name="testDefaultPresetDefaultsToCustom" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.013"/>
+  <testcase name="testResetKeepsAllPersistentSettings" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.033"/>
+  <testcase name="testApplyPreset_High" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.014"/>
+  <testcase name="savePrefersResolvedMediaStoreRowOverPickerUri" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.011"/>
+  <testcase name="testApplyPreset_Medium" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.013"/>
+  <testcase name="savingsDeltaOnlyCountsConfirmedSaveAndReplacedOutputDelta" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.012"/>
+  <testcase name="testVideoPickerMode" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.028"/>
+  <testcase name="testResetKeepsDefaultPreset" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.02"/>
+  <testcase name="testCreateMediaItemSequence_withAudio" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.036"/>
+  <testcase name="staleExportCallbacksAreRejectedAfterCancel" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.02"/>
+  <testcase name="testSetTargetSizePreview_updatesTargetSizeAndRunsAutoAdjust" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.017"/>
+  <testcase name="testNormalizeSegments" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.012"/>
+  <testcase name="testResetKeepsFilenamePattern" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.014"/>
+  <testcase name="dolbyVisionWithoutAdvertisedDecoderReachesOutputPlanning" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.026"/>
+  <testcase name="recordSavedBytesUpdatesUiStateAndPreferences" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.016"/>
+  <testcase name="testProbeFailureDoesNotDropAudio" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.025"/>
+  <testcase name="testSetVideoCodec" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.013"/>
+  <testcase name="testSerializeSegments" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.016"/>
+  <testcase name="testDeserializeSegments" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.012"/>
+  <testcase name="testToggleExtraSizeCushion" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.017"/>
+  <testcase name="testCompressedOutputFileName" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.014"/>
+  <testcase name="unsupportedHevcStillReportsDecoderFailure" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.013"/>
+  <testcase name="testSelectTargetSizePreset_clearsPresetLocks" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.011"/>
+  <testcase name="testCreateMediaItemSequence_withoutAudio" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.015"/>
+  <testcase name="testSetTargetSize_clearsPresetLocksWhenComingFromPreset" classname="compress.joshattic.us.viewmodel.CompressorViewModelTest" time="0.013"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
