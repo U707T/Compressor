@@ -11,7 +11,7 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 ![Android](https://img.shields.io/badge/Android-3DDC84.svg?style=for-the-badge&logo=android&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg?style=for-the-badge)
 
-**当前版本：1.9.6**（`versionCode 42`）· `minSdk 24` · `targetSdk 37` · Media3 1.11.1
+**当前版本：1.10.0**（`versionCode 43`）· `minSdk 24` · `targetSdk 37` · Media3 1.11.1
 
 [下载 APK](https://github.com/U707T/Compressor/releases) · [更新日志](CHANGELOG.md) · [修复审计](docs/AUDIT-1.9.6-fixes.md)
 
@@ -22,7 +22,7 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 
 ## 和上游的差异
 
-| 能力 | 上游 1.7.0 | 本 fork 1.9.6 |
+| 能力 | 上游 1.7.0 | 本 fork 1.10.0 |
 |---|---|---|
 | 批量压缩 | ❌ | ✅ **队列不限条数**、单条进度/错误、汇总页、取消与超时看门狗 |
 | 后台压缩 | 仅前台运行 | ✅ `dataSync` 前台服务 + 进度通知；批量与单条导出均启用前台服务，性能模式启用时持有 wake lock |
@@ -30,7 +30,7 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 | 硬件性能适配 | ❌ | ✅ SoC/GPU/核心/内存识别、三档性能模式、MediaTek 编码器策略、Media3 CodecDbLite |
 | HDR → SDR | 仅 Pixel 10 | ✅ 所有设备在 H.264 目标下走 GPU tone map |
 | 可变帧率（VFR）视频 | 崩溃（`Unexpected runtime error`） | ✅ Media3 1.11.1 + 帧率归一化 + 兼容模式重试 |
-| 保存失败处理 | 与导出失败混用，返回即删成品 | ✅ 独立 `saveError` 通道，成品保留、可重试 |
+| 保存失败处理 | 与导出失败混用，返回即删成品 | ✅ 独立 `saveError` 通道，成品保留、可重试；应用内「成品记录」可恢复、分享、播放与定位 |
 | 签名与发布 | Play / IzzyOnDroid | ✅ GitHub Actions 签名发布（keystore 走 secrets） |
 
 详细对照与可引进项见 [`docs/COMPRESSOREDGE-COMPARISON.md`](docs/COMPRESSOREDGE-COMPARISON.md)。
@@ -48,13 +48,17 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 - HDR 视频自动 tone map 到 SDR（GPU 路径）
 - 删除原视频、分享、保存到相册 / 自定义 SAF 目录 / 系统文件选择器
 - 文件名模板（原名 / 日期 / 时间 / 分辨率 / 帧率 / 码率 / 编码 / 预设 / 随机串）
+- 保存前预检目标名，覆盖同名成品或改用唯一名时明确确认；保存后可「播放成品 / 打开所在目录」
+- 「成品记录」页：列出未保存成品（重试保存/分享/删除）与最近保存历史（播放/定位），离开结果页后仍可找回
 
 **批量**
 
 - 从内置浏览器多选（支持**全选当前文件夹**）、照片选择器多选、第三方应用多选，或直接多选分享到 Compressor
 - **队列不限条数**，顺序执行（一次只开一路硬件编码器，避免联发科第二路 4K 会话失败）
 - 每条独立状态、失败不中断队列；保存失败可在汇总页重试或分享，退出汇总时未保存成品保留在应用私有 `files/unsaved_batch/` 目录（启动时清理 7 天前或超过 2GB 的旧文件）；单条导出保存失败也会保留成品，可在结果页重试保存或分享
-- 结束给出总节省与失败清单
+- 结束给出总节省与失败清单；汇总页逐条展示实际落盘名与落点，并提供「播放成品」「打开所在目录」
+- **队列断点恢复**：队列与当前项状态定期落盘，进程被杀/被系统回收后重启会提示「恢复/丢弃」，不会整条批量凭空消失
+- **保存前容量预检**：保存/开始批量前按估算大小检查目标卷剩余空间，明显不足时先警告再决定（估算值）
 - 同名文件优先保留模板生成的文件名；已有成品会在新副本完整写入后再替换。若目标会与源视频冲突、与队列中其它待压缩视频同名，或无法可靠判定，改用唯一后缀保存，绝不删除源视频或队列输入。
   自定义目录使用临时文件与回滚名；相册通过 pending 条目写完后再替换旧成品。自定义目录不可写时回退保存到相册，并在结果页/汇总页提示实际落点与原因。
 
