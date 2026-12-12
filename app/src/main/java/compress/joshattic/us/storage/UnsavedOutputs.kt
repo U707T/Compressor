@@ -34,9 +34,9 @@ object UnsavedOutputs {
     /**
      * Outcome of one [prune] pass.
      *
-     * [keptBecauseLast] is non-empty only when the quota would have deleted the
-     * newest surviving export — i.e. the folder is still above [MAX_TOTAL_BYTES]
-     * because that file is the only copy of a finished encode. Callers should make
+     * [keptBecauseLast] is non-empty only when the newest surviving export is itself
+     * larger than [MAX_TOTAL_BYTES] — i.e. the folder is over quota *because of that
+     * file*, not because some older file refused to be deleted. Callers should make
      * that visible instead of silently leaving an over-quota folder behind.
      */
     data class PruneResult(
@@ -135,8 +135,14 @@ object UnsavedOutputs {
                 totalBytes -= size
             }
         }
-        val keptBecauseLast = if (totalBytes > maxBytes && newestIndex >= 0) {
-            listOf(remaining[newestIndex])
+        // 只有「最新一份自己就超过配额」才算配额保留策略的功劳：若循环里某个旧文件的
+        // delete() 返回 false，越额责任在那个文件，不能把它也记到最新一份头上。
+        val newest = remaining.getOrNull(newestIndex)
+        val keptBecauseLast = if (newest != null &&
+            totalBytes > maxBytes &&
+            newest.length().coerceAtLeast(0L) > maxBytes
+        ) {
+            listOf(newest)
         } else {
             emptyList()
         }
