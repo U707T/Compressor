@@ -16,6 +16,7 @@ import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
+import android.widget.Toast
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -2849,15 +2850,29 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
          */
         operationToken: Int = 0
     ): Job = viewModelScope.launch(Dispatchers.Main) {
+        // 连点/双指同帧点击会把第二次调用排进同一个主线程队列。第一次此时可能已经
+        // 走到 transformer.start()，正往同一个 cacheDir/<源名>_Compressed.mp4 写；
+        // 两路编码器交错写同一个文件会得到一个打不开的成品，界面却报「压缩完成」。
+        // 只拒绝「新开一次导出」（operationToken == 0）：自动重试（音频自检 / 兼容
+        // 模式 / H.264 回退）与批量下一条都带各自的 token，且都在上一路已置
+        // isCompressing = false 之后才启动。
+        if (operationToken == 0 && _uiState.value.isCompressing) {
+            Toast.makeText(
+                context,
+                getApplication<Application>().getString(R.string.error_already_compressing),
+                Toast.LENGTH_SHORT
+            ).show()
+            completion?.complete(false)
+            return@launch
+        }
         // 自动重试（音频自检 / 兼容模式 / H.264 回退）会复用同一个 token，但会新建
         // 一个 Transformer。旧 Transformer 的进度轮询必须在这里停掉：它只检查
         // isCompressing，而重试开始时该值又会被置回 true，旧轮询于是继续把旧实例
         // 的进度（通常已到 100%）写进 progress / currentOutputSize，整段重试期间
-        // 进度条和「当前大小」来回跳。
-        if (operationToken != 0) {
-            compressionJob?.cancel()
-            compressionJob = null
-        }
+        // 进度条和「当前大小」来回跳。新开一次导出时同理：compressionJob 复用前
+        // 先取消，绝不让上一次的轮询跟着新实例跑。
+        compressionJob?.cancel()
+        compressionJob = null
         // Publish the busy state before the first suspension so a second export,
         // batch replacement or share cannot slip in while this one is probing.
         _uiState.update { it.copy(isCompressing = true, progress = 0f) }

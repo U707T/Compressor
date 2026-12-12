@@ -78,6 +78,7 @@
     <string name="error_busy_switch_video">A compression is running. It was cancelled; pick the new video again.</string>
     <string name="error_busy_batch">A batch is already running. Cancel it before starting a new queue.</string>
     <string name="error_busy_saving">The finished video is still being saved. Wait for the save to finish, then pick another video.</string>
+    <string name="error_already_compressing">A compression is already running. Wait for it to finish or cancel it first.</string>
     <string name="error_output_folder">Could not keep access to that folder. Choose another output folder.</string>
     <string name="save_error_banner">Not saved yet: %1$s</string>
     <string name="save_fallback_to_gallery">Custom folder was not writable (%1$s). Saved to Movies/Compressor instead.</string>
