@@ -3,6 +3,56 @@
 All notable changes to this fork of Compressor are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.1] — 2026-12-12
+
+本轮针对 2.0.0 之后的代码审计（`10-compressor-app.md` / `11-compressor-build.md`）做小范围
+修复：不再静默删掉唯一一份未保存成品、导出入口加并发守卫、补上 FileProvider 的
+legacy 落点、收口两处资源泄漏，并校正 README / PRIVACY 的对外口径。
+
+### Fixed
+
+- **配额裁剪不再删除唯一一份未保存成品（审计 🔴1）。** `files/unsaved_batch/` 的清理以前
+  先按 7 天过期删，再「最旧优先删到总量 ≤ 2 GB」，没有任何「至少保留最新一份」的例外；
+  而目标大小预设最高到 8192 MB，一条 4K 长视频的成品本身就可能超过 2 GB。于是保存失败
+  留下的唯一成品会在下次启动被直接删掉，且返回值（被删列表）被丢弃，用户只看到「成品
+  记录」变空。现在 `prune` 返回 `PruneResult(deleted, keptBecauseLast)`：配额分支保留
+  `remaining.last()`（最新一份），过期分支行为不变（过期文件照旧删除）。
+- **「因保留策略没有清理」不再静默。** `refreshUnsavedOutputs` 收到 `keptBecauseLast` 时写
+  logcat 警告，并把提示送到「成品记录」页的一次性 Toast 通道，说明哪一份成品因超配额
+  被保留、需要保存或删除来腾空间。
+- **`startCompression` 增加并发守卫（审计 🟡1）。** 入口以前既不检查 `isCompressing` 也不
+  检查 `compressionJob`，同一主线程轮次内的连点/双指点击会让两路 Transformer 写同一个
+  `cacheDir/<源名>_Compressed.mp4`，产出打不开的 mp4 却显示「压缩完成」。现在
+  `operationToken == 0` 且已在压缩时直接返回并 Toast「正在压缩中」；自动重试（音频自检 /
+  兼容模式 / H.264 回退）与批量下一条带各自的 token，不受影响。`compressionJob` 复用前
+  统一先取消，新开一次导出也不会让上一次的进度轮询跟着新实例跑。
+- **API 24–28 的「播放成品 / 打开所在目录」不再必然失败（审计 🟡3）。** `provider_paths.xml`
+  只声明了 `cache-path` 与 `files-path/unsaved_batch`，而 Android 9 及以下的默认落点是
+  `getExternalFilesDir(Movies)/Compressor`，`getUriForFile()` 抛异常后回退成 `file://`，
+  `ACTION_VIEW` 在 Android 7+ 直接 `FileUriExposedException`。补
+  `<external-files-path name="legacy_movies" path="Movies/" />`，并让
+  `MediaOpenActions` 的 `file://` 分支统一优先走 FileProvider（换不出来就如实提示，
+  不再把 `file://` 交给系统）。
+- **探测阶段的 `Cursor` / `MediaMetadataRetriever` 在异常路径也会释放（审计 🟡5）。**
+  `SIZE` 查询只在 `moveToFirst()` 为 true 时才 `close()`，`MediaMetadataRetriever.release()`
+  也排在整段 `extractMetadata` 之后 —— 空游标或任何一次提取抛异常都会漏，长批量里表现成
+  「压到第 N 条开始报 decoder 初始化失败」。分别改为 `?.use { }` 与 `try/finally`。
+- **README 版本口径与 PRIVACY 权限说明修正。** README 首页/差异表还是 1.10.0 (43)，实际已
+  是 2.0.0 → 现为 2.0.1 (46)；PRIVACY 第 2 节「zero invasive permissions / 只用照片选择器 /
+  读不到其它文件」与本 fork 清单里的 `MANAGE_EXTERNAL_STORAGE` 矛盾，按清单实际行为改写
+  （可选的全盘权限仅用于内置文件浏览器，拒绝后回退照片选择器；`READ_MEDIA_*` 的用途；
+  无 `INTERNET` 这一条属实，保留）。清单本身未改动。
+
+### Changed
+
+- 版本号提升为 `2.0.1` / `versionCode 46`。
+
+### Tests
+
+- `UnsavedOutputsTest` 新增「单文件超过配额时不被删且回传 `keptBecauseLast`」与「过期分支
+  仍会删除最新一份」两个用例；既有的最旧优先用例改为读 `PruneResult`。仍未覆盖：双击竞态
+  （需真机）、FileProvider 落点（需 API 24–28 设备）。
+
 ## [2.0.0] — 2026-12-06
 
 ### Fixed
