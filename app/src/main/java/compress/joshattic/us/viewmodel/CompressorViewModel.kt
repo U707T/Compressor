@@ -624,19 +624,19 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     originalName = "$originalName.$ext"
                 }
 
-                val cursor = context.contentResolver.query(
+                // use{} 收口：cursor 以前只在 moveToFirst() 为 true 时才 close()，
+                // 空游标或中途抛异常都会漏，provider 的窗口被占住（长批量尤其明显）。
+                context.contentResolver.query(
                     uri,
                     arrayOf(android.provider.OpenableColumns.SIZE),
                     null,
                     null,
                     null
-                )
-                if (cursor != null && cursor.moveToFirst()) {
+                )?.use { cursor ->
                     val sizeIndex = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
-                    if (sizeIndex != -1 && !cursor.isNull(sizeIndex)) {
+                    if (cursor.moveToFirst() && sizeIndex != -1 && !cursor.isNull(sizeIndex)) {
                         size = cursor.getLong(sizeIndex)
                     }
-                    cursor.close()
                 }
                 if (size <= 0L) {
                     try {
@@ -650,32 +650,37 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     size = File(uri.path ?: "").length()
                 }
 
+                // try/finally：MediaMetadataRetriever 持有 native 解码资源，以前
+                // release() 只在正常路径执行，任何一次 extractMetadata 抛异常都会漏，
+                // 一批失败条目累积下来就是「压到第 N 条开始报 decoder 初始化失败」。
                 val retriever = android.media.MediaMetadataRetriever()
-                retriever.setDataSource(context, uri)
+                try {
+                    retriever.setDataSource(context, uri)
 
-                width = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-                height = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    width = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    height = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
 
-                val rotation = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                if (rotation == 90 || rotation == 270) {
-                    val temp = width
-                    width = height
-                    height = temp
+                    val rotation = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    if (rotation == 90 || rotation == 270) {
+                        val temp = width
+                        width = height
+                        height = temp
+                    }
+
+                    bitrate = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+                    duration = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+
+                    val fpsStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
+                    fps = fpsStr?.toFloatOrNull() ?: 0f
+                } finally {
+                    runCatching { retriever.release() }
                 }
-
-                bitrate = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
-                duration = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-
-                val fpsStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
-                fps = fpsStr?.toFloatOrNull() ?: 0f
                 if (fps <= 0f && videoInfo != null && videoInfo.frameRate > 0f) {
                     fps = videoInfo.frameRate
                 }
                 // VFR sources (social media downloads, screen recordings) can report 0,
                 // NaN or absurd values. Normalise before it reaches Media3.
                 fps = if (fps.isNaN() || fps < 1f || fps > 240f) 30f else fps
-
-                retriever.release()
             } catch (e: Exception) {
                 e.printStackTrace()
             }
