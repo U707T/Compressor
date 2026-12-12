@@ -38,7 +38,8 @@ object MediaOpenActions {
      *
      * 相册成品没有可打开的 folder document（MediaStore 只暴露集合），退回到
      * 「用相册/文件管理器打开视频集合」；SAF 目录用 DocumentsContract 的目录
-     * document；旧版 file:// 目录只能尝试交给文件管理器，失败就如实 Toast。
+     * document；旧版 `file://` 成品只能经 FileProvider 交给文件管理器/播放器，
+     * 换不出 provider URI 时不派发，由调用方如实 Toast。
      */
     fun openLocation(context: Context, uriString: String?): Boolean {
         val uri = parse(uriString) ?: return false
@@ -65,14 +66,18 @@ object MediaOpenActions {
                 )
             }
             // 旧版 file:// 成品（API 28 及以下的 getExternalFilesDir(Movies)/Compressor）
-            // 没有可交代的目录 document，只能先用 FileProvider 把文件本身交给文件
-            // 管理器 / 播放器；直接派发 file:// 在 Android 7+ 会被系统拒绝。
+            // 没有可交代的目录 document，只能用 FileProvider 把文件本身交给文件管理器 /
+            // 播放器。换不出 provider URI（路径不在 provider_paths 的任何 root 内）时不再
+            // 退化成 file://：那会被 launch 的 catch 吞成 false，把「未声明 root」伪装成
+            // 「没有应用能打开」，既误导用户也掩盖真实原因 —— 直接让失败可见。
             val viewableFile = viewableUri(context, uri)
-            add(
-                Intent(Intent.ACTION_VIEW, viewableFile ?: uri).apply {
-                    if (viewableFile != null) addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-            )
+            if (viewableFile != null) {
+                add(
+                    Intent(Intent.ACTION_VIEW, viewableFile).apply {
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                )
+            }
         }
         attempts.forEach { intent ->
             if (launch(context, intent)) return true
