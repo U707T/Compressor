@@ -4,4 +4,10 @@
          dedicated recovery folder. Never expose the rest of external storage. -->
     <cache-path name="cache_files" path="." />
     <files-path name="unsaved_batch" path="unsaved_batch/" />
+    <!-- Android 9 and older save to getExternalFilesDir(Movies)/Compressor
+         (MediaSaver.copyToLegacyMovies), which is outside both roots above:
+         without this entry getUriForFile() throws and the app falls back to a
+         file:// URI, so "play"/"open location" always failed with
+         FileUriExposedException on API 24-28. -->
+    <external-files-path name="legacy_movies" path="Movies/" />
 </paths>

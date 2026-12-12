@@ -64,7 +64,15 @@ object MediaOpenActions {
                     }
                 )
             }
-            add(Intent(Intent.ACTION_VIEW, uri))
+            // 旧版 file:// 成品（API 28 及以下的 getExternalFilesDir(Movies)/Compressor）
+            // 没有可交代的目录 document，只能先用 FileProvider 把文件本身交给文件
+            // 管理器 / 播放器；直接派发 file:// 在 Android 7+ 会被系统拒绝。
+            val viewableFile = viewableUri(context, uri)
+            add(
+                Intent(Intent.ACTION_VIEW, viewableFile ?: uri).apply {
+                    if (viewableFile != null) addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            )
         }
         attempts.forEach { intent ->
             if (launch(context, intent)) return true
@@ -79,14 +87,17 @@ object MediaOpenActions {
 
     /**
      * 其它应用读不到 `file://`（Android 7+ 直接抛 FileUriExposedException），
-     * 成品在 cache/`unsaved_batch` 时改用本应用的 FileProvider。
+     * 所以 `file://` 一律先换成本应用的 FileProvider URI：成品在 cache、
+     * `files/unsaved_batch/` 或 `external-files/Movies/`（API 28 及以下默认落点，
+     * 见 provider_paths.xml）时都能派发。换不出来就返回 null，由调用方如实 Toast，
+     * 而不是把系统拒绝当成「没装播放器」。
      */
     private fun viewableUri(context: Context, uri: Uri): Uri? {
         if (!uri.scheme.equals("file", ignoreCase = true)) return uri
         val path = uri.path ?: return null
         return runCatching {
             FileProvider.getUriForFile(context, context.packageName + ".provider", File(path))
-        }.getOrDefault(uri)
+        }.getOrNull()
     }
 
     /** SAF tree URI → 可交给 ACTION_VIEW 的目录 document URI。 */
