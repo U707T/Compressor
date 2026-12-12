@@ -11,7 +11,7 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 ![Android](https://img.shields.io/badge/Android-3DDC84.svg?style=for-the-badge&logo=android&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg?style=for-the-badge)
 
-**当前版本：1.10.0**（`versionCode 43`）· `minSdk 24` · `targetSdk 37` · Media3 1.11.1
+**当前版本：2.0.1**（`versionCode 46`）· `minSdk 24` · `targetSdk 37` · Media3 1.11.1
 
 [下载 APK](https://github.com/U707T/Compressor/releases) · [更新日志](CHANGELOG.md) · [修复审计](docs/AUDIT-1.9.6-fixes.md)
 
@@ -22,7 +22,7 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 
 ## 和上游的差异
 
-| 能力 | 上游 1.7.0 | 本 fork 1.10.0 |
+| 能力 | 上游 1.7.0 | 本 fork 2.0.1 |
 |---|---|---|
 | 批量压缩 | ❌ | ✅ **队列不限条数**、单条进度/错误、汇总页、取消与超时看门狗 |
 | 后台压缩 | 仅前台运行 | ✅ `dataSync` 前台服务 + 进度通知；批量与单条导出均启用前台服务，性能模式启用时持有 wake lock |
@@ -56,7 +56,7 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 
 - 从内置浏览器多选（支持**全选当前文件夹**）、照片选择器多选、第三方应用多选，或直接多选分享到 Compressor
 - **队列不限条数**，顺序执行（一次只开一路硬件编码器，避免联发科第二路 4K 会话失败）
-- 每条独立状态、失败不中断队列；保存失败可在汇总页重试或分享，退出汇总时未保存成品保留在应用私有 `files/unsaved_batch/` 目录（启动时清理 7 天前或超过 2GB 的旧文件）；单条导出保存失败也会保留成品，可在结果页重试保存或分享
+- 每条独立状态、失败不中断队列；保存失败可在汇总页重试或分享，退出汇总时未保存成品保留在应用私有 `files/unsaved_batch/` 目录（启动时清理 7 天前的成品，以及超出 2GB 配额的旧成品；**最新一份不会因配额被删**，超配额时在「成品记录」页提示）；单条导出保存失败也会保留成品，可在结果页重试保存或分享
 - 结束给出总节省与失败清单；汇总页逐条展示实际落盘名与落点，并提供「播放成品」「打开所在目录」
 - **队列断点恢复**：队列与当前项状态定期落盘，进程被杀/被系统回收后重启会提示「恢复/丢弃」，不会整条批量凭空消失
 - **保存前容量预检**：保存/开始批量前按估算大小检查目标卷剩余空间，明显不足时先警告再决定（估算值）
