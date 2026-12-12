@@ -447,6 +447,7 @@
     <string name="records_unsaved_missing">That file no longer exists; it was removed from the list.</string>
     <string name="records_unsaved_retry_success">Saved to %1$s</string>
     <string name="records_unsaved_retry_failed">Could not save yet: %1$s</string>
+    <string name="records_unsaved_over_quota">The recovery folder is over its 2 GB limit. "%1$s" was kept because it is the newest finished export — save or delete it to free the space.</string>
     <string name="batch_interrupted_title">Batch was interrupted</string>
     <string name="batch_interrupted_message">A previous batch did not finish. Restore its queue to continue, or discard the saved queue?</string>
     <string name="batch_interrupted_restore">Restore</string>

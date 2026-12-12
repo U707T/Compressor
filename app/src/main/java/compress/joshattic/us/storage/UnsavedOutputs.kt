@@ -12,7 +12,8 @@ import java.io.File
  *
  * The folder has no UI entry point yet, so [prune] keeps it bounded: recovered
  * exports older than [MAX_AGE_MS] are removed first, then the oldest files until
- * the folder fits into [MAX_TOTAL_BYTES]. Pruning runs once per app start, the only
+ * the folder fits into [MAX_TOTAL_BYTES] — never the newest one, which may be the
+ * only copy of a multi-gigabyte encode. Pruning runs once per app start, the only
  * moment no queue/session can reference these files.
  */
 object UnsavedOutputs {
@@ -22,8 +23,26 @@ object UnsavedOutputs {
     /** How long a recovered export is kept so the user can fix storage and retry. */
     const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
 
-    /** Hard cap for the recovery folder; 2 GB covers a couple of finished 4K exports. */
+    /**
+     * Hard cap for the recovery folder.
+     *
+     * It is a budget, not a guarantee: a single long 4K export can exceed it, and
+     * [prune] never drops the newest file for quota reasons (see [PruneResult]).
+     */
     const val MAX_TOTAL_BYTES = 2L * 1024 * 1024 * 1024
+
+    /**
+     * Outcome of one [prune] pass.
+     *
+     * [keptBecauseLast] is non-empty only when the quota would have deleted the
+     * newest surviving export — i.e. the folder is still above [MAX_TOTAL_BYTES]
+     * because that file is the only copy of a finished encode. Callers should make
+     * that visible instead of silently leaving an over-quota folder behind.
+     */
+    data class PruneResult(
+        val deleted: List<File> = emptyList(),
+        val keptBecauseLast: List<File> = emptyList()
+    )
 
     fun directory(filesDir: File): File = File(filesDir, DIRECTORY_NAME)
 
@@ -69,7 +88,13 @@ object UnsavedOutputs {
 
     /**
      * Deletes recovered exports older than [maxAgeMs], then the oldest remaining
-     * files until the folder totals at most [maxBytes]. Returns the deleted files.
+     * files until the folder totals at most [maxBytes].
+     *
+     * Age expiry wins: an expired export is always removed. The quota branch never
+     * deletes the newest surviving file, because a single export can be larger than
+     * the whole quota and dropping it would destroy the only copy of an encode that
+     * may have taken hours. An over-quota folder is reported through
+     * [PruneResult.keptBecauseLast] instead.
      *
      * Only regular files directly inside [directory] are considered; an unreadable
      * directory yields an empty result instead of throwing.
@@ -79,11 +104,11 @@ object UnsavedOutputs {
         now: Long = System.currentTimeMillis(),
         maxAgeMs: Long = MAX_AGE_MS,
         maxBytes: Long = MAX_TOTAL_BYTES
-    ): List<File> {
+    ): PruneResult {
         val files = directory.listFiles()
             ?.filter { it.isFile }
             ?.sortedBy { it.lastModified() }
-            ?: return emptyList()
+            ?: return PruneResult()
         val deleted = mutableListOf<File>()
 
         val remaining = mutableListOf<File>()
@@ -97,9 +122,12 @@ object UnsavedOutputs {
         }
 
         var totalBytes = remaining.sumOf { it.length().coerceAtLeast(0L) }
-        if (maxBytes <= 0) return deleted
+        if (maxBytes <= 0) return PruneResult(deleted)
         var index = 0
-        while (totalBytes > maxBytes && index < remaining.size) {
+        // `remaining` is sorted oldest-first, so its last element is the newest
+        // export and must survive the quota branch.
+        val newestIndex = remaining.lastIndex
+        while (totalBytes > maxBytes && index < newestIndex) {
             val file = remaining[index++]
             val size = file.length().coerceAtLeast(0L)
             if (runCatching { file.delete() }.getOrDefault(false)) {
@@ -107,7 +135,12 @@ object UnsavedOutputs {
                 totalBytes -= size
             }
         }
-        return deleted
+        val keptBecauseLast = if (totalBytes > maxBytes && newestIndex >= 0) {
+            listOf(remaining[newestIndex])
+        } else {
+            emptyList()
+        }
+        return PruneResult(deleted = deleted, keptBecauseLast = keptBecauseLast)
     }
 
     private fun sanitizeName(preferredName: String?): String? =

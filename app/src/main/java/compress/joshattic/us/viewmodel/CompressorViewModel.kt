@@ -15,6 +15,7 @@ import android.os.PowerManager
 import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.util.Log
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -144,6 +145,7 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     companion object {
+        private const val LOG_TAG = "Compressor"
         private const val COPY_BUFFER_BYTES = 1024 * 1024
         private const val PREF_EXTRA_SIZE_CUSHION = "extra_size_cushion"
         private const val PREF_CUSTOM_OUTPUT_TREE_URI = "custom_output_tree_uri"
@@ -236,7 +238,11 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             val filesDir = app.filesDir
             runCatching {
                 val recoveryDir = UnsavedOutputs.directory(filesDir)
-                if (prune) UnsavedOutputs.prune(recoveryDir)
+                val pruned = if (prune) {
+                    UnsavedOutputs.prune(recoveryDir)
+                } else {
+                    UnsavedOutputs.PruneResult()
+                }
                 val stored = UnsavedOutputStore.read(filesDir)
                 val existing = UnsavedOutputStore.reconcile(stored) { path ->
                     runCatching { File(path).isFile }.getOrDefault(false)
@@ -272,6 +278,26 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
                     runCatching { UnsavedOutputStore.write(filesDir, merged) }
                 }
                 _uiState.update { it.copy(unsavedOutputs = merged) }
+
+                // 配额裁剪故意不删最新一份（它可能是数小时编码的唯一副本），因此目录
+                // 可能临时超过 2 GB。以前这个结果被直接丢弃，用户只看到「成品记录」变空；
+                // 现在把「因保留策略没有清理」回传到记录页，用一次性 Toast + logcat 说明。
+                if (pruned.keptBecauseLast.isNotEmpty()) {
+                    val keptName = pruned.keptBecauseLast.first().name
+                    Log.w(
+                        LOG_TAG,
+                        "unsaved_batch 超过配额但保留最新成品 kept=$keptName " +
+                            "deleted=${pruned.deleted.size}"
+                    )
+                    _uiState.update {
+                        it.copy(
+                            recordsMessage = app.getString(
+                                R.string.records_unsaved_over_quota,
+                                keptName
+                            )
+                        )
+                    }
+                }
             }
         }
     }
