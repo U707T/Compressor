@@ -11,7 +11,7 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 ![Android](https://img.shields.io/badge/Android-3DDC84.svg?style=for-the-badge&logo=android&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg?style=for-the-badge)
 
-**当前版本：2.0.1**（`versionCode 46`）· `minSdk 24` · `targetSdk 37` · Media3 1.11.1
+**当前版本：2.0.2**（`versionCode 47`）· `minSdk 24` · `targetSdk 37` · Media3 1.11.1
 
 [下载 APK](https://github.com/U707T/Compressor/releases) · [更新日志](CHANGELOG.md) · [修复审计](docs/AUDIT-1.9.6-fixes.md)
 
@@ -22,7 +22,7 @@ Lightning fast, ad free, native video compressor for Android — 本仓库是
 
 ## 和上游的差异
 
-| 能力 | 上游 1.7.0 | 本 fork 2.0.1 |
+| 能力 | 上游 1.7.0 | 本 fork 2.0.2 |
 |---|---|---|
 | 批量压缩 | ❌ | ✅ **队列不限条数**、单条进度/错误、汇总页、取消与超时看门狗 |
 | 后台压缩 | 仅前台运行 | ✅ `dataSync` 前台服务 + 进度通知；批量与单条导出均启用前台服务，性能模式启用时持有 wake lock |

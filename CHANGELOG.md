@@ -3,6 +3,30 @@
 All notable changes to this fork of Compressor are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.2] — 2026-12-25
+
+本轮针对批量压缩与结果页的一处状态错乱做修复：保存成品期间触发的「换片 / 新队列 / 重试」
+会把结果页顶成失败页，而失败页的重试又会删掉正在复制的成品。同时把 Release 的并发组
+改成按解析后的 tag 分组，避免同一 tag 的 tag push 与手动 dispatch 并发上传附件。
+
+### Fixed
+
+- **保存成品期间不再把结果页顶成「压缩失败」。** 顶层路由里 `error != null` 优先于结果页；
+  `startCompression` 在保存中拒绝换片、`loadSelection` 在保存中拒绝新队列时，把提示写进了
+  `error`，于是刚压好的成品页被换成失败页。现在这两处改为 Toast 提示，不写 `error`，
+  结果页的「正在保存」状态与文案保持原样。
+- **失败页的「重试」不再删掉正在复制的成品。** `retryWithSameSettings()` 会先
+  `deleteCurrentTempOutput()`，在保存进行中调用会删掉 `runSave` 正在复制的缓存成品。
+  现在保存中直接 Toast 提示「正在保存」并返回，与 `reset()` 的守卫一致。
+- **批量列表的「将保存为 xxx」只对真会保存的条目显示。** 之前对所有未结束条目都显示，
+  包括已经失败且不会保存的行；同时也不该对「保存失败但成品已保留、可重试保存」的行隐藏
+  这个名字（重试保存正是按它落盘）。
+
+### Changed
+
+- **Release 并发组按解析后的 tag 分组。** `tag push` 与 `workflow_dispatch` 的 `github.ref`
+  不同，同一 tag 的两次运行会同时向同一个 Release 上传附件，后完成的覆盖先完成的。
+
 ## [2.0.1] — 2026-12-12
 
 本轮针对 2.0.0 之后的代码审计（`10-compressor-app.md` / `11-compressor-build.md`）做小范围

@@ -389,7 +389,13 @@ private fun BatchRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 // A4：批量不阻塞确认，但把「将保存为 xxx.mp4」提前显示在条目上。
-                if (item.outputName != null && item.status != BatchItemStatus.DONE) {
+                // 只对仍会用这个名字落盘的条目显示：DONE 有真实 savedName，CANCELLED 不会再保存；
+                // FAILED 里只有「成品已保留、可重试保存」的条目（pendingOutputPath 非空）还会存为
+                // outputName，其余失败条目继续显示「将保存为」与真实结果矛盾。
+                val willSaveThisName = item.status != BatchItemStatus.DONE &&
+                    item.status != BatchItemStatus.CANCELLED &&
+                    (item.status != BatchItemStatus.FAILED || item.pendingOutputPath != null)
+                if (item.outputName != null && willSaveThisName) {
                     Text(
                         text = stringResource(R.string.batch_will_save_as, item.outputName),
                         style = MaterialTheme.typography.bodySmall,

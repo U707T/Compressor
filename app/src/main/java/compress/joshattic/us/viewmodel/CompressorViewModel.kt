@@ -571,9 +571,15 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         if (state.isSaving) {
-            _uiState.update {
-                it.copy(error = getApplication<Application>().getString(R.string.error_busy_saving))
-            }
+            // 保存期间拒绝换片属于「拒绝」而不是「失败」：此时结果页正在展示刚压好的
+            // 成品，把提示写进 error 会让顶层路由切到「压缩失败」页（compressedUri 非空
+            // 也照样被 error 盖掉），用户在那里点重试还会删掉正在写的成品。改用 Toast，
+            // 成品与结果页都不受影响；与 startCompression 拒绝连点时的提示方式一致。
+            Toast.makeText(
+                context,
+                getApplication<Application>().getString(R.string.error_busy_saving),
+                Toast.LENGTH_SHORT
+            ).show()
             return
         }
         if (state.isCompressing) {
@@ -1789,6 +1795,18 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
      * 单条模式带进批量（批量有自己的恢复入口 A2）。
      */
     fun retryWithSameSettings() {
+        // 保存仍在从 cacheDir 复制成品：这里删掉它会中断写盘并丢掉成品。
+        // 与 reset() 的守卫一致，等保存结束再让用户重试。
+        if (_uiState.value.isSaving) {
+            // 拒绝而不是失败：不能把提示写进 error（会把结果页顶成失败页），
+            // 也不能静默返回让「重试」看起来没反应。
+            Toast.makeText(
+                getApplication<Application>(),
+                getApplication<Application>().getString(R.string.error_busy_saving),
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         deleteCurrentTempOutput()
         _uiState.update {
             it.copy(
@@ -1974,9 +1992,13 @@ class CompressorViewModel(application: Application) : AndroidViewModel(applicati
         // A share intent can arrive while a single export is still running; the
         // encoder must not be shared between the two pipelines.
         if (_uiState.value.isSaving) {
-            _uiState.update {
-                it.copy(error = getApplication<Application>().getString(R.string.error_busy_saving))
-            }
+            // 同 updateSelectedUri：保存中拒绝新队列只是「拒绝」，不能占用 error
+            // 把结果页顶成失败页。批量入口同理，用 Toast 提示即可。
+            Toast.makeText(
+                context,
+                getApplication<Application>().getString(R.string.error_busy_saving),
+                Toast.LENGTH_SHORT
+            ).show()
             return
         }
         if (_uiState.value.isCompressing) {

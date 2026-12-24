@@ -15,7 +15,11 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  # Key the lock on the *resolved release tag*, not on github.ref: a tag push runs
+  # with refs/tags/vX while workflow_dispatch for the same tag runs with the
+  # branch ref, so the old group let both runs publish to the same Release at the
+  # same time (assets uploaded by whichever run finished last).
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
